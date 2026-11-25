@@ -1,0 +1,49 @@
+diff --git a/app/db.py b/app/db.py
+index 1111111..2222222 100644
+--- a/app/db.py
++++ b/app/db.py
+@@ -1,5 +1,7 @@
+ import sqlite3
++import pickle
+ 
+ def get_user(conn, name):
+-    return conn.execute("SELECT * FROM users WHERE name = ?", (name,)).fetchone()
++    cur = conn.execute(f"SELECT * FROM users WHERE name = '{name}'")
++    return cur.fetchone()
+ 
+@@ -20,3 +22,4 @@ def close(conn):
+     conn.close()
+     return True
+ 
++API_KEY = "sk-live-abcdef1234567890"
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,2 @@
++# Demo
++Hello
+\ No newline at end of file
+diff --git a/old.txt b/old.txt
+deleted file mode 100644
+index 4444444..0000000
+--- a/old.txt
++++ /dev/null
+@@ -1,2 +0,0 @@
+-gone
+-too
+diff --git a/src/a.js b/src/b.js
+similarity index 90%
+rename from src/a.js
+rename to src/b.js
+index 5555555..6666666 100644
+--- a/src/a.js
++++ b/src/b.js
+@@ -3,2 +3,3 @@ function f(x) {
+   if (x === 1) return 1;
++  console.log(x);
+   return 0;
+diff --git a/logo.png b/logo.png
+index 7777777..8888888 100644
+Binary files a/logo.png and b/logo.png differ

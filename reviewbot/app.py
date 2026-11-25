@@ -1,0 +1,127 @@
+"""FastAPI service: GitHub webhook receiver + review records API."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import dataclass, field
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+
+from .engine import ReviewEngine
+from .models import PullRequestRef, ReviewStatus
+from .store import Store
+from .webhook import SignatureError, decide, verify_signature
+
+log = logging.getLogger(__name__)
+
+MAX_BODY = 25 * 1024 * 1024  # GitHub caps payloads at 25 MB
+
+
+@dataclass
+class Settings:
+    webhook_secret: str = ""
+    db_path: str = "reviewbot.db"
+    app_id: str | None = None
+    private_key: str | None = None
+    github_token: str | None = None
+    llm_api_key: str | None = None
+    llm_base_url: str = "https://api.openai.com/v1"
+    llm_model: str = "gpt-4o-mini"
+    allowed_repos: list[str] = field(default_factory=list)  # empty = all installations
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        key = os.environ.get("GITHUB_PRIVATE_KEY")
+        key_path = os.environ.get("GITHUB_PRIVATE_KEY_PATH")
+        if not key and key_path:
+            with open(key_path, encoding="utf-8") as fh:
+                key = fh.read()
+        repos = [r.strip() for r in os.environ.get("ALLOWED_REPOS", "").split(",") if r.strip()]
+        return cls(webhook_secret=os.environ.get("GITHUB_WEBHOOK_SECRET", ""),
+                   db_path=os.environ.get("REVIEWBOT_DB", "reviewbot.db"),
+                   app_id=os.environ.get("GITHUB_APP_ID"), private_key=key,
+                   github_token=os.environ.get("GITHUB_TOKEN"),
+                   llm_api_key=os.environ.get("LLM_API_KEY"),
+                   llm_base_url=os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1"),
+                   llm_model=os.environ.get("LLM_MODEL", "gpt-4o-mini"),
+                   allowed_repos=repos)
+
+
+async def run_review(engine: ReviewEngine, store: Store, review_id: int, pr: PullRequestRef) -> None:
+    store.set_status(review_id, ReviewStatus.RUNNING)
+    try:
+        result = await engine.review(pr)
+    except Exception as e:  # never let a background task die silently
+        log.exception("review %s failed", review_id)
+        store.set_status(review_id, ReviewStatus.FAILED, f"{type(e).__name__}: {e}"[:500])
+        return
+    store.save_result(review_id, result)
+
+
+def create_app(settings: Settings, engine: ReviewEngine, store: Store) -> FastAPI:
+    app = FastAPI(title="AI Code Review Bot", version="0.1.0")
+    app.state.settings, app.state.engine, app.state.store = settings, engine, store
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"ok": True}
+
+    @app.post("/webhook", status_code=202)
+    async def webhook(request: Request, background: BackgroundTasks):
+        body = await request.body()
+        if len(body) > MAX_BODY:
+            raise HTTPException(413, "payload too large")
+        try:
+            verify_signature(settings.webhook_secret, body, request.headers.get("x-hub-signature-256"))
+        except SignatureError as e:
+            raise HTTPException(401, str(e))
+        event = request.headers.get("x-github-event", "")
+        delivery = request.headers.get("x-github-delivery", "")
+        if not event or not delivery:
+            raise HTTPException(400, "missing X-GitHub-Event or X-GitHub-Delivery")
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            raise HTTPException(400, "body is not JSON")
+        if not isinstance(payload, dict):
+            raise HTTPException(400, "body must be a JSON object")
+        if not store.record_delivery(delivery, event):
+            return {"status": "duplicate", "delivery": delivery}
+
+        d = decide(event, payload)
+        if not d.review or d.pr is None:
+            return {"status": "ignored", "reason": d.reason}
+        if settings.allowed_repos and d.pr.full_name not in settings.allowed_repos:
+            return {"status": "ignored", "reason": "repository not allowed"}
+        rid = store.claim_review(d.pr.full_name, d.pr.number, d.pr.head_sha, delivery)
+        if rid is None:
+            return {"status": "ignored", "reason": "commit already reviewed"}
+        background.add_task(run_review, engine, store, rid, d.pr)
+        return {"status": "queued", "review_id": rid}
+
+    @app.get("/reviews")
+    async def list_reviews(repo: str | None = None, number: int | None = None,
+                           status: str | None = None, limit: int = Query(50, ge=1, le=500)):
+        return {"reviews": store.list(repo, number, status, limit), "stats": store.stats()}
+
+    @app.get("/reviews/{review_id}")
+    async def get_review(review_id: int):
+        r = store.get(review_id)
+        if r is None:
+            raise HTTPException(404, "review not found")
+        return r
+
+    return app
+
+
+def build_default_app() -> FastAPI:  # pragma: no cover - wiring for `uvicorn reviewbot.app:app`
+    from .github import GitHubClient
+    from .llm import OpenAICompatProvider, default_registry
+
+    s = Settings.from_env()
+    gh = GitHubClient(app_id=s.app_id, private_key=s.private_key, token=s.github_token)
+    reg = default_registry()
+    reg.register("openai", lambda: OpenAICompatProvider(api_key=s.llm_api_key, base_url=s.llm_base_url,
+                                                        model=s.llm_model))
+    return create_app(s, ReviewEngine(gh, reg), Store(s.db_path))

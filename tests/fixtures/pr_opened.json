@@ -1,0 +1,13 @@
+{
+  "action": "opened",
+  "number": 7,
+  "installation": {"id": 4242},
+  "repository": {"name": "demo", "full_name": "octo/demo", "owner": {"login": "octo"}},
+  "pull_request": {
+    "number": 7, "state": "open", "draft": false,
+    "title": "Add user lookup", "body": "Adds a lookup helper.",
+    "user": {"login": "dev1"},
+    "head": {"sha": "abc123", "ref": "feature"},
+    "base": {"sha": "def456", "ref": "main"}
+  }
+}

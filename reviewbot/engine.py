@@ -1,0 +1,171 @@
+"""Review engine: config -> file selection -> provider batches -> validated findings."""
+from __future__ import annotations
+
+import logging
+from typing import Protocol
+
+from .config import CONFIG_PATHS, ConfigError, RepoConfig, load_config
+from .diff import FileDiff
+from .llm import ProviderError, ProviderRegistry, ReviewRequest
+from .models import Finding, PullRequestRef, ReviewResult, ReviewStatus
+
+log = logging.getLogger(__name__)
+
+
+class PRSource(Protocol):
+    """Where PR data comes from (GitHub in production, fixtures in tests)."""
+
+    async def get_file(self, owner: str, repo: str, path: str, ref: str,
+                       installation_id: int | None = None) -> str | None: ...
+
+    async def pr_file_diffs(self, owner: str, repo: str, number: int,
+                            installation_id: int | None = None) -> list[FileDiff]: ...
+
+
+class ReviewEngine:
+    def __init__(self, source: PRSource, registry: ProviderRegistry, *,
+                 batch_line_budget: int = 800):
+        self.source = source
+        self.registry = registry
+        self.batch_line_budget = batch_line_budget
+
+    async def load_repo_config(self, pr: PullRequestRef) -> RepoConfig:
+        for path in CONFIG_PATHS:
+            text = await self.source.get_file(pr.owner, pr.repo, path, pr.head_sha, pr.installation_id)
+            if text is not None:
+                return load_config(text)
+        return RepoConfig()
+
+    def select_files(self, files: list[FileDiff], cfg: RepoConfig
+                     ) -> tuple[list[FileDiff], dict[str, str]]:
+        selected: list[FileDiff] = []
+        skipped: dict[str, str] = {}
+        for fd in files:
+            if fd.status == "removed":
+                skipped[fd.path] = "removed"
+                continue
+            if fd.binary:
+                skipped[fd.path] = "binary or too large for GitHub to show a patch"
+                continue
+            ok, why = cfg.path_allowed(fd.path)
+            if not ok:
+                skipped[fd.path] = why
+                continue
+            if fd.additions == 0:
+                skipped[fd.path] = "no added lines"
+                continue
+            if fd.changed_lines > cfg.max_changed_lines:
+                skipped[fd.path] = f"too large ({fd.changed_lines} changed lines)"
+                continue
+            if len(selected) >= cfg.max_files:
+                skipped[fd.path] = f"over max_files ({cfg.max_files})"
+                continue
+            selected.append(fd)
+        return selected, skipped
+
+    def batches(self, files: list[FileDiff]) -> list[list[FileDiff]]:
+        """Greedy packing by changed-line budget; a big file gets its own batch."""
+        out: list[list[FileDiff]] = []
+        cur: list[FileDiff] = []
+        size = 0
+        for fd in files:
+            n = max(fd.changed_lines, 1)
+            if cur and size + n > self.batch_line_budget:
+                out.append(cur)
+                cur, size = [], 0
+            cur.append(fd)
+            size += n
+        if cur:
+            out.append(cur)
+        return out
+
+    @staticmethod
+    def validate(findings: list[Finding], files: list[FileDiff], cfg: RepoConfig
+                 ) -> tuple[list[Finding], int]:
+        """Keep findings on added lines of reviewed files, above the severity floor,
+        deduplicated, most severe first, capped at max_comments."""
+        added = {fd.path: set(fd.added_lines) for fd in files}
+        seen: set[tuple[str, int, str]] = set()
+        kept: list[Finding] = []
+        dropped = 0
+        for f in findings:
+            path = f.path.removeprefix("./").removeprefix("b/") if f.path not in added else f.path
+            if path != f.path:
+                f = f.model_copy(update={"path": path})
+            if f.path not in added or f.line not in added[f.path]:
+                dropped += 1
+                continue
+            if f.severity.rank < cfg.min_severity.rank:
+                dropped += 1
+                continue
+            k = f.key()
+            if k in seen:
+                dropped += 1
+                continue
+            seen.add(k)
+            kept.append(f)
+        kept.sort(key=lambda f: (-f.severity.rank, f.path, f.line))
+        if len(kept) > cfg.max_comments:
+            dropped += len(kept) - cfg.max_comments
+            kept = kept[: cfg.max_comments]
+        return kept, dropped
+
+    async def review(self, pr: PullRequestRef) -> ReviewResult:
+        try:
+            cfg = await self.load_repo_config(pr)
+        except ConfigError as e:
+            return ReviewResult(pr=pr, status=ReviewStatus.FAILED, reason=f"invalid .ai-review.yml: {e}")
+        if not cfg.enabled:
+            return ReviewResult(pr=pr, status=ReviewStatus.SKIPPED, reason="disabled in config")
+        if pr.draft and not cfg.review_drafts:
+            return ReviewResult(pr=pr, status=ReviewStatus.SKIPPED, reason="draft pull request")
+        try:
+            provider = self.registry.get(cfg.provider)
+        except KeyError as e:
+            return ReviewResult(pr=pr, status=ReviewStatus.FAILED, reason=str(e.args[0]))
+
+        files = await self.source.pr_file_diffs(pr.owner, pr.repo, pr.number, pr.installation_id)
+        selected, skipped = self.select_files(files, cfg)
+        if not selected:
+            return ReviewResult(pr=pr, status=ReviewStatus.SKIPPED, provider=provider.name,
+                                files_skipped=skipped, reason="no reviewable files")
+
+        raw: list[Finding] = []
+        errors: list[str] = []
+        batches = self.batches(selected)
+        for batch in batches:
+            req = ReviewRequest(pr=pr, files=batch, instructions=cfg.instructions,
+                                disabled_rules=cfg.rules.disable, model=cfg.model,
+                                max_lines_per_file=cfg.max_changed_lines)
+            try:
+                raw.extend(await provider.review(req))
+            except ProviderError as e:
+                log.warning("provider %s failed on %s: %s", provider.name, pr.full_name, e)
+                errors.append(str(e))
+        if errors and len(errors) == len(batches):
+            return ReviewResult(pr=pr, status=ReviewStatus.FAILED, provider=provider.name,
+                                files_skipped=skipped, reason="provider failed: " + errors[0])
+
+        findings, dropped = self.validate(raw, selected, cfg)
+        result = ReviewResult(pr=pr, status=ReviewStatus.DONE, findings=findings,
+                              files_reviewed=[f.path for f in selected], files_skipped=skipped,
+                              dropped=dropped, provider=provider.name,
+                              reason=(f"{len(errors)} of {len(batches)} batches failed" if errors else ""))
+        result.summary = summarize(result)
+        return result
+
+
+def summarize(r: ReviewResult) -> str:
+    if not r.findings:
+        head = f"No issues found in {len(r.files_reviewed)} file(s)."
+    else:
+        counts: dict[str, int] = {}
+        for f in r.findings:
+            counts[f.severity.value] = counts.get(f.severity.value, 0) + 1
+        order = ["critical", "major", "minor", "info"]
+        parts = [f"{counts[s]} {s}" for s in order if s in counts]
+        head = (f"{len(r.findings)} finding(s) in {len(r.files_reviewed)} file(s): "
+                + ", ".join(parts) + ".")
+    if r.files_skipped:
+        head += f" Skipped {len(r.files_skipped)} file(s)."
+    return head

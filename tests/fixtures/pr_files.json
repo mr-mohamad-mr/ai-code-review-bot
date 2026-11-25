@@ -1,0 +1,10 @@
+[
+  {"filename": "app/db.py", "status": "modified", "additions": 3, "deletions": 1,
+   "patch": "@@ -1,5 +1,7 @@\n import sqlite3\n+import pickle\n \n def get_user(conn, name):\n-    return conn.execute(\"SELECT * FROM users WHERE name = ?\", (name,)).fetchone()\n+    cur = conn.execute(f\"SELECT * FROM users WHERE name = '{name}'\")\n+    return cur.fetchone()\n \n@@ -20,3 +22,4 @@ def close(conn):\n     conn.close()\n     return True\n \n+API_KEY = \"sk-live-abcdef1234567890\""},
+  {"filename": "app/util.py", "status": "added", "additions": 6, "deletions": 0,
+   "patch": "@@ -0,0 +1,6 @@\n+def merge(a, b=[]):\n+    try:\n+        return a + b\n+    except:\n+        print('oops')\n+    # TODO handle this"},
+  {"filename": "package-lock.json", "status": "modified", "additions": 1, "deletions": 1,
+   "patch": "@@ -1 +1 @@\n-{}\n+{\"a\":1}"},
+  {"filename": "old.py", "status": "removed", "additions": 0, "deletions": 1, "patch": "@@ -1 +0,0 @@\n-x = 1"},
+  {"filename": "logo.png", "status": "modified", "additions": 0, "deletions": 0}
+]
