@@ -6,7 +6,12 @@ import logging
 import os
 from dataclasses import dataclass, field
 
+from urllib.parse import quote
+
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
+
+from . import dashboard as dash
 
 from .engine import ReviewEngine
 from .models import PullRequestRef, ReviewResult, ReviewStatus
@@ -31,6 +36,7 @@ class Settings:
     llm_model: str = "gpt-4o-mini"
     allowed_repos: list[str] = field(default_factory=list)  # empty = all installations
     publish: bool = True  # False = dry run: review and store, post nothing to GitHub
+    dashboard_token: str | None = None  # when set, dashboard/API stats need ?token= or Bearer
     bot_login: str | None = None  # e.g. "my-review-bot[bot]"; tightens comment ownership checks
 
     @classmethod
@@ -50,6 +56,7 @@ class Settings:
                    llm_model=os.environ.get("LLM_MODEL", "gpt-4o-mini"),
                    allowed_repos=repos,
                    publish=os.environ.get("REVIEWBOT_DRY_RUN", "").lower() not in ("1", "true", "yes"),
+                   dashboard_token=os.environ.get("DASHBOARD_TOKEN") or None,
                    bot_login=os.environ.get("GITHUB_BOT_LOGIN") or None)
 
 
@@ -78,7 +85,7 @@ async def run_review(engine: ReviewEngine, store: Store, review_id: int, pr: Pul
 
 def create_app(settings: Settings, engine: ReviewEngine, store: Store,
                publisher: ReviewPublisher | None = None) -> FastAPI:
-    app = FastAPI(title="AI Code Review Bot", version="0.2.0")
+    app = FastAPI(title="AI Code Review Bot", version="0.3.0")
     app.state.settings, app.state.engine, app.state.store = settings, engine, store
     if not settings.publish:
         publisher = None
@@ -132,6 +139,50 @@ def create_app(settings: Settings, engine: ReviewEngine, store: Store,
         if r is None:
             raise HTTPException(404, "review not found")
         return r
+
+    def _auth(request: Request) -> str:
+        """Check DASHBOARD_TOKEN (query ?token= or Bearer header); return query suffix for links."""
+        tok = request.query_params.get("token")
+        bearer = request.headers.get("authorization", "")
+        supplied = tok or (bearer[7:] if bearer.lower().startswith("bearer ") else None)
+        if not dash.check_token(settings.dashboard_token, supplied):
+            raise HTTPException(401, "dashboard token required")
+        return f"?token={quote(tok)}" if tok and settings.dashboard_token else ""
+
+    def _all():
+        return store.list(limit=500)
+
+    @app.get("/api/stats")
+    async def api_stats(request: Request):
+        _auth(request)
+        return dash.compute_stats(_all())
+
+    @app.get("/api/findings")
+    async def api_findings(request: Request, severity: str | None = None, repo: str | None = None,
+                           limit: int = Query(200, ge=1, le=1000)):
+        _auth(request)
+        if severity and severity not in dash.SEVERITIES:
+            raise HTTPException(422, f"severity must be one of {dash.SEVERITIES}")
+        return {"findings": dash.filter_findings(_all(), severity, repo)[:limit]}
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    async def dashboard_page(request: Request):
+        q = _auth(request)
+        revs = _all()
+        return dash.render_dashboard(dash.compute_stats(revs), revs[:20], q)
+
+    @app.get("/dashboard/reviews/{review_id}", response_class=HTMLResponse)
+    async def dashboard_review(review_id: int, request: Request):
+        q = _auth(request)
+        r = store.get(review_id)
+        if r is None:
+            raise HTTPException(404, "review not found")
+        return dash.render_review(r, q)
+
+    @app.get("/dashboard/findings", response_class=HTMLResponse)
+    async def dashboard_findings(request: Request, severity: str | None = None, repo: str | None = None):
+        q = _auth(request)
+        return dash.render_findings(dash.filter_findings(_all(), severity, repo), q)
 
     return app
 

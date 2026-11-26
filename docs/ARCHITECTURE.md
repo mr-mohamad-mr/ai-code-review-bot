@@ -61,3 +61,6 @@ GitHub ──webhook──▶ /webhook (FastAPI)
 ## Roadmap
 * Stage 3: dashboard (reviews, findings by severity/repo, provider stats).
 * Stage 4: full test pass, demo data, Docker, final README.
+
+## Dashboard (stage 3)
+`dashboard.py` is pure: `compute_stats(store.list())` aggregates review records; renderers return escaped HTML strings. `app.py` wires routes behind an optional `DASHBOARD_TOKEN`.

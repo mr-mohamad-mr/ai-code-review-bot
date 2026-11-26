@@ -37,3 +37,6 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## License
 MIT — Mamad Mirza
+
+## Dashboard
+`/dashboard` shows reviews, findings by severity/repository/category, provider stats (failure rate, average duration) and publish stats. JSON: `/api/stats`, `/api/findings?severity=&repo=`. Set `DASHBOARD_TOKEN` to require `?token=` or `Authorization: Bearer`.

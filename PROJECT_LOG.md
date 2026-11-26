@@ -6,8 +6,8 @@ Up to 2 stages a day (09:00 / 17:00 Tehran), skipped when usage is high. Each st
 ## Status
 - [x] Stage 1 — architecture + backend core (2026-11-25) — 128 tests passed
 - [x] Stage 2 — inline comments (2026-11-26) — 183 tests passed
-- [ ] Stage 3 — dashboard  ← NEXT
-- [ ] Stage 4 — final pass + publication (public repo mr-mohamad-mr/ai-code-review-bot, CV entry, profile README featured), then assign headless-commerce (b3be1177-ac05-46e8-a0f2-f4fe762b5b56)
+- [x] Stage 3 — dashboard (2026-11-26) — 193 tests passed
+- [ ] Stage 4 —  ← NEXT — final pass + publication (public repo mr-mohamad-mr/ai-code-review-bot, CV entry, profile README featured), then assign headless-commerce (b3be1177-ac05-46e8-a0f2-f4fe762b5b56)
 
 ## Stage 1 — 2026-11-25
 Built (Python 3.12, FastAPI, pydantic v2, httpx, PyYAML, PyJWT[crypto], SQLite):
@@ -39,3 +39,10 @@ Notes for stage 3 (dashboard):
 - Store queries: findings by severity and by repo (findings are JSON per review → aggregate in Python or json_each), reviews over time (per day), provider stats (count, failure rate, avg duration: add `started_at`/`finished_at` or derive from created/updated), publish stats (posted vs duplicates vs resolved from `publish` JSON).
 - JSON endpoints `/api/stats`, `/api/findings?severity=&repo=` used by the page; review detail page listing findings with links to `https://github.com/{repo}/pull/{n}`.
 - Tests: TestClient on HTML (key numbers present, escaping of finding messages — XSS test), stats math on seeded store, auth on/off.
+
+## Stage 3 — 2026-11-26
+Built `reviewbot/dashboard.py` (stats aggregation + escaped server-rendered HTML, no JS/CDN/jinja) and routes in `app.py`: `/dashboard`, `/dashboard/reviews/{id}`, `/dashboard/findings?severity=&repo=`, JSON `/api/stats`, `/api/findings`. Optional `DASHBOARD_TOKEN` (query `?token=` or Bearer; constant-time compare; /healthz and /webhook stay open). Stats: severity, repo, category, per day (UTC), provider (reviews, failure rate, avg seconds), publish (posted/duplicates/resolved/errors).
+Tests: **193 passed** (10 new in test_dashboard.py: stats math, empty, filters, API, HTML numbers, detail/404, XSS, auth on/off, findings filter). 5 consecutive green; mutation (inverted severity filter) made 3 tests fail. Dashboard reads last 500 reviews.
+
+Notes for stage 4 (final pass):
+- Demo data script (`python -m reviewbot seed-demo` or scripts/) populating a SQLite db with realistic fake-but-labelled demo reviews; Dockerfile (+ .dockerignore, non-root, healthcheck) and docker-compose optional; add DASHBOARD_TOKEN, env table to README; screenshot-free final README; end-to-end test webhook → engine → publisher → dashboard; lint pass; then publish via github-cli, CV entry, profile README, message headless-commerce, cancel task.
