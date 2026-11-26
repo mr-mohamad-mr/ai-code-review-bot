@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Callable
 
 from ..models import Finding, Severity
 from .base import ReviewRequest
@@ -20,6 +21,13 @@ class Rule:
     category: str
     message: str
     exts: tuple[str, ...] = ()  # empty = all files
+    fix: Callable[[str], str | None] | None = None  # line -> replacement line (suggestion)
+
+    def suggest(self, line: str) -> str | None:
+        if self.fix is None:
+            return None
+        new = self.fix(line)
+        return new if new is not None and new != line else None
 
     def applies_to(self, path: str) -> bool:
         return not self.exts or path.lower().endswith(self.exts)
@@ -49,13 +57,16 @@ RULES: tuple[Rule, ...] = (
          Severity.MAJOR, "security",
          "SQL built with string formatting is injectable; use parameterised queries.", PY),
     Rule("py-yaml-load", re.compile(r"yaml\.load\((?![^)]*Loader\s*=\s*yaml\.SafeLoader)"),
-         Severity.MAJOR, "security", "yaml.load without SafeLoader can execute arbitrary code; use yaml.safe_load.", PY),
+         Severity.MAJOR, "security", "yaml.load without SafeLoader can execute arbitrary code; use yaml.safe_load.", PY,
+         fix=lambda ln: re.sub(r"yaml\.load\(([^,()]*)\)", r"yaml.safe_load(\1)", ln)),
     Rule("py-pickle-load", re.compile(r"pickle\.loads?\("), Severity.MINOR, "security",
          "Unpickling untrusted data executes code. Make sure the source is trusted.", PY),
     Rule("verify-false", re.compile(r"verify\s*=\s*False"), Severity.MAJOR, "security",
-         "TLS certificate verification is disabled.", PY),
+         "TLS certificate verification is disabled.", PY,
+         fix=lambda ln: re.sub(r"verify\s*=\s*False", "verify=True", ln)),
     Rule("py-bare-except", re.compile(r"^\s*except\s*:\s*(#.*)?$"), Severity.MINOR, "error-handling",
-         "Bare except also swallows KeyboardInterrupt/SystemExit; catch specific exceptions.", PY),
+         "Bare except also swallows KeyboardInterrupt/SystemExit; catch specific exceptions.", PY,
+         fix=lambda ln: re.sub(r"except\s*:", "except Exception:", ln, count=1)),
     Rule("py-mutable-default", re.compile(r"def \w+\(.*=\s*(\[\]|\{\}|set\(\))\s*[,)]"),
          Severity.MINOR, "bug", "Mutable default argument is shared across calls; default to None.", PY),
     Rule("py-print-debug", re.compile(r"^\s*(print\(|breakpoint\(\)|import pdb|pdb\.set_trace\(\))"),
@@ -86,5 +97,6 @@ class HeuristicProvider:
                         findings.append(Finding(path=fd.path, line=line_no, severity=rule.severity,
                                                 category=rule.category,
                                                 message=f"[{rule.id}] {rule.message}",
+                                                suggestion=rule.suggest(text),
                                                 source=self.name))
         return findings

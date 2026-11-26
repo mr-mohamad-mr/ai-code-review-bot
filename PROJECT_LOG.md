@@ -5,8 +5,8 @@ Up to 2 stages a day (09:00 / 17:00 Tehran), skipped when usage is high. Each st
 
 ## Status
 - [x] Stage 1 — architecture + backend core (2026-11-25) — 128 tests passed
-- [ ] Stage 2 — inline comments  ← NEXT
-- [ ] Stage 3 — dashboard
+- [x] Stage 2 — inline comments (2026-11-26) — 183 tests passed
+- [ ] Stage 3 — dashboard  ← NEXT
 - [ ] Stage 4 — final pass + publication (public repo mr-mohamad-mr/ai-code-review-bot, CV entry, profile README featured), then assign headless-commerce (b3be1177-ac05-46e8-a0f2-f4fe762b5b56)
 
 ## Stage 1 — 2026-11-25
@@ -24,3 +24,18 @@ Notes for stage 2:
 - Summary as review body; check run (`checks:write`) with conclusion by max severity.
 - On synchronize: skip findings already posted (fingerprint hidden in comment body `<!-- reviewbot:fp -->`), mark outdated ones.
 - Surface config errors as one PR comment. Handle 422 "line could not be resolved" by falling back to the summary.
+
+## Stage 2 — 2026-11-26
+Built:
+- `publisher.py` `ReviewPublisher`: check run `AI Code Review` (in_progress → completed; conclusion from `fail_on`; annotations batched 50/request), PR review(s) with event COMMENT and ≤50 inline comments each (side RIGHT, pinned to head SHA), ```suggestion blocks with a fence longer than any backtick run in the code, sticky summary issue comment (edited in place, untouched when unchanged), sticky config-error comment (later edited to "Fixed in <sha>").
+- Dedupe on re-push: engine assigns content-based fingerprints (file + category + message without line refs + flagged line text + occurrence index) → hidden `<!-- reviewbot:fp=… -->`; already-open fingerprints are skipped; gone findings edit the old comment "✅ No longer flagged" (not when capped, not for files skipped this time); reintroduced issues are re-posted. Ownership = Bot account or exact `GITHUB_BOT_LOGIN`; thread replies ignored.
+- 422 "line could not be resolved" → bisect the chunk, unplaceable findings listed in the summary. Missing `checks:write` (403) logged, review still posted. 5xx propagates and is stored as publish error. Provider/engine failure → neutral check. Superseded commit (newer one claimed) → only its check run completes.
+- `github.py` write side (reviews, review/issue comments list/create/update, check runs, shared paginator); config keys `fail_on` (severity|none, default critical) and `suggestions`; heuristic fixes for bare except / yaml.load / verify=False; `ReviewResult` gains config_error, capped, fail_on, suggestions; store `publish` JSON column + migration for stage-1 DBs + `superseded()`; app wires publisher, `REVIEWBOT_DRY_RUN=1` posts nothing.
+- `tests/fake_github.py`: stateful GitHub fake on httpx.MockTransport (reviews, comments, check runs, 422/403/5xx).
+Tests: `python -m pytest -q` → **183 passed** (publisher 39, providers 36, config 30, webhook 17, app 15, diff 15, engine 14, store 8, github 7, cli 2). 5 consecutive green runs. All offline. Mutation checks: disabling the fingerprint dedupe fails 5 tests; breaking the 422 bisection fails the fallback test.
+
+Notes for stage 3 (dashboard):
+- Server-rendered dashboard on the same FastAPI app (`/dashboard`, Jinja2 or plain HTML string templates + a little vanilla JS; no build step, no CDN needed). Optional basic-auth via `DASHBOARD_TOKEN` env.
+- Store queries: findings by severity and by repo (findings are JSON per review → aggregate in Python or json_each), reviews over time (per day), provider stats (count, failure rate, avg duration: add `started_at`/`finished_at` or derive from created/updated), publish stats (posted vs duplicates vs resolved from `publish` JSON).
+- JSON endpoints `/api/stats`, `/api/findings?severity=&repo=` used by the page; review detail page listing findings with links to `https://github.com/{repo}/pull/{n}`.
+- Tests: TestClient on HTML (key numbers present, escaping of finding messages — XSS test), stats math on seeded store, auth on/off.

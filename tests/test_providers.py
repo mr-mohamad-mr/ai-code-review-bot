@@ -148,3 +148,14 @@ def test_registry():
         reg.get("nope")
     reg.register("custom", HeuristicProvider)
     assert "custom" in reg.names()
+
+
+@pytest.mark.parametrize("line,suggestion", [
+    ("    except:", "    except Exception:"),
+    ("data = yaml.load(fh)", "data = yaml.safe_load(fh)"),
+    ("r = requests.get(u, verify = False)", "r = requests.get(u, verify=True)"),
+    ("x = eval(user_input)", None),  # no safe mechanical fix -> no suggestion
+])
+async def test_heuristic_suggestions(line, suggestion):
+    [f] = await HeuristicProvider().review(req(added([line])))
+    assert f.suggestion == suggestion

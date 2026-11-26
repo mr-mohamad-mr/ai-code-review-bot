@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     files_reviewed TEXT NOT NULL DEFAULT '[]',
     files_skipped TEXT NOT NULL DEFAULT '{}',
     dropped INTEGER NOT NULL DEFAULT 0,
+    publish TEXT NOT NULL DEFAULT '{}',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     UNIQUE (repo, number, head_sha)
@@ -46,6 +47,13 @@ class Store:
         if path != ":memory:":
             self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a database was first created."""
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(reviews)")}
+        if "publish" not in cols:
+            self._db.execute("ALTER TABLE reviews ADD COLUMN publish TEXT NOT NULL DEFAULT '{}'")
 
     def close(self) -> None:
         self._db.close()
@@ -104,10 +112,23 @@ class Store:
                  json.dumps(result.files_reviewed), json.dumps(result.files_skipped),
                  result.dropped, self.clock(), review_id))
 
+    def save_publish(self, review_id: int, publish: dict[str, Any]) -> None:
+        with self._lock:
+            self._db.execute("UPDATE reviews SET publish=?, updated_at=? WHERE id=?",
+                             (json.dumps(publish), self.clock(), review_id))
+
+    def superseded(self, review_id: int) -> bool:
+        """True when a later commit of the same PR has been claimed for review."""
+        row = self._db.execute(
+            "SELECT 1 FROM reviews r JOIN reviews me ON me.id=? "
+            "WHERE r.repo=me.repo AND r.number=me.number AND r.id>me.id LIMIT 1",
+            (review_id,)).fetchone()
+        return row is not None
+
     @staticmethod
     def _row(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
-        for k in ("findings", "files_reviewed", "files_skipped"):
+        for k in ("findings", "files_reviewed", "files_skipped", "publish"):
             d[k] = json.loads(d[k])
         return d
 

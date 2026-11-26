@@ -38,6 +38,7 @@ class Finding(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     suggestion: str | None = None
     source: str = "unknown"  # provider that produced it
+    fingerprint: str | None = None  # stable id across pushes, set by the engine
 
     @field_validator("severity", mode="before")
     @classmethod
@@ -86,3 +87,8 @@ class ReviewResult(BaseModel):
     dropped: int = 0  # findings discarded by validation
     provider: str = ""
     reason: str = ""  # why skipped/failed
+    config_error: str = ""  # set when .ai-review.yml is invalid (shown on the PR)
+    capped: bool = False  # findings were cut at max_comments
+    # publishing options carried over from the repo config
+    fail_on: Severity | None = Severity.CRITICAL
+    suggestions: bool = True

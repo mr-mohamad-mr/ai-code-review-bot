@@ -117,3 +117,56 @@ def test_engine_crash_recorded_as_failed(make_client, pr_payload):
 def test_review_404(make_client):
     c, _ = make_client()
     assert c.get("/reviews/12345").status_code == 404
+
+
+# ---- stage 2: publishing from the webhook path ------------------------------------
+
+from reviewbot.github import GitHubClient  # noqa: E402
+from reviewbot.publisher import ReviewPublisher  # noqa: E402
+from tests.conftest import load_json  # noqa: E402
+from tests.fake_github import FakeGitHub  # noqa: E402
+
+
+def published_client(publish=True, **fake_kw):
+    fake = FakeGitHub(load_json("pr_files.json"), **fake_kw)
+    gh = GitHubClient(token="t", transport=fake.transport)
+    store = Store()
+    app = create_app(Settings(webhook_secret=SECRET, publish=publish), ReviewEngine(gh, default_registry()),
+                     store, ReviewPublisher(gh))
+    return TestClient(app), store, fake
+
+
+def test_webhook_review_is_published(pr_payload):
+    c, store, fake = published_client()
+    rid = post(c, pr_payload).json()["review_id"]
+    row = c.get(f"/reviews/{rid}").json()
+    assert row["status"] == "done" and row["publish"]["posted"] == 4
+    assert row["publish"]["conclusion"] == "failure" and row["publish"]["check_run_id"]
+    assert len(fake.reviews) == 1 and len(fake.issue_comments) == 1
+
+
+def test_dry_run_posts_nothing(pr_payload):
+    c, store, fake = published_client(publish=False)
+    rid = post(c, pr_payload).json()["review_id"]
+    assert c.get(f"/reviews/{rid}").json()["publish"] == {}
+    assert fake.requests and all(m == "GET" for m, _ in fake.requests)
+
+
+def test_publish_error_is_recorded_not_raised(pr_payload):
+    c, store, fake = published_client()
+    fake.review_status = 500
+    rid = post(c, pr_payload).json()["review_id"]
+    row = c.get(f"/reviews/{rid}").json()
+    assert row["status"] == "done" and "GitHubError" in row["publish"]["error"]
+
+
+def test_engine_crash_still_completes_check_run(pr_payload):
+    fake = FakeGitHub([])
+    gh = GitHubClient(token="t", transport=fake.transport)
+    app = create_app(Settings(webhook_secret=SECRET), ReviewEngine(Boom(), default_registry()), Store(),
+                     ReviewPublisher(gh))
+    c = TestClient(app)
+    rid = post(c, pr_payload).json()["review_id"]
+    assert c.get(f"/reviews/{rid}").json()["status"] == "failed"
+    [run] = fake.check_runs.values()
+    assert run["status"] == "completed" and run["conclusion"] == "neutral"

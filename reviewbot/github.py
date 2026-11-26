@@ -3,6 +3,8 @@
 * App JWT (RS256, 10 min max, iat back-dated 60s for clock skew).
 * Installation access tokens, cached until 5 minutes before expiry.
 * PR files (paginated), file contents at a ref, raw PR diff.
+* Write side: PR reviews with inline comments, review-comment edits,
+  issue comments (sticky summary / config errors), check runs.
 
 The transport is injectable so tests run fully offline with
 ``httpx.MockTransport``.
@@ -101,20 +103,28 @@ class GitHubClient:
         self._raise(r)
         return r
 
-    # ---- API --------------------------------------------------------------
-    async def list_pr_files(self, owner: str, repo: str, number: int,
-                            installation_id: int | None = None) -> list[dict[str, Any]]:
-        files: list[dict[str, Any]] = []
+    async def _send(self, method: str, url: str, installation_id: int | None,
+                    json: Any = None) -> httpx.Response:
+        r = await self._http.request(method, url, headers=await self._auth(installation_id), json=json)
+        self._raise(r)
+        return r
+
+    async def _paginate(self, url: str, installation_id: int | None) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
         page = 1
         while page <= self.max_pages:
-            r = await self._get(f"/repos/{owner}/{repo}/pulls/{number}/files",
-                                installation_id, params={"per_page": 100, "page": page})
+            r = await self._get(url, installation_id, params={"per_page": 100, "page": page})
             batch = r.json()
-            files.extend(batch)
+            items.extend(batch)
             if len(batch) < 100 or 'rel="next"' not in r.headers.get("link", ""):
                 break
             page += 1
-        return files
+        return items
+
+    # ---- API --------------------------------------------------------------
+    async def list_pr_files(self, owner: str, repo: str, number: int,
+                            installation_id: int | None = None) -> list[dict[str, Any]]:
+        return await self._paginate(f"/repos/{owner}/{repo}/pulls/{number}/files", installation_id)
 
     async def pr_file_diffs(self, owner: str, repo: str, number: int,
                             installation_id: int | None = None) -> list[FileDiff]:
@@ -146,3 +156,53 @@ class GitHubClient:
         if data.get("encoding") == "base64":
             return base64.b64decode(data.get("content", "")).decode("utf-8", errors="replace")
         return data.get("content")
+
+    # ---- write side ---------------------------------------------------------
+    async def create_review(self, owner: str, repo: str, number: int, *, commit_id: str,
+                            body: str, comments: list[dict[str, Any]], event: str = "COMMENT",
+                            installation_id: int | None = None) -> dict[str, Any]:
+        """One PR review carrying inline comments ({path, line, side, body})."""
+        payload: dict[str, Any] = {"commit_id": commit_id, "body": body, "event": event}
+        if comments:
+            payload["comments"] = comments
+        r = await self._send("POST", f"/repos/{owner}/{repo}/pulls/{number}/reviews",
+                             installation_id, payload)
+        return r.json()
+
+    async def list_review_comments(self, owner: str, repo: str, number: int,
+                                   installation_id: int | None = None) -> list[dict[str, Any]]:
+        return await self._paginate(f"/repos/{owner}/{repo}/pulls/{number}/comments", installation_id)
+
+    async def update_review_comment(self, owner: str, repo: str, comment_id: int, body: str,
+                                    installation_id: int | None = None) -> dict[str, Any]:
+        r = await self._send("PATCH", f"/repos/{owner}/{repo}/pulls/comments/{comment_id}",
+                             installation_id, {"body": body})
+        return r.json()
+
+    async def list_issue_comments(self, owner: str, repo: str, number: int,
+                                  installation_id: int | None = None) -> list[dict[str, Any]]:
+        return await self._paginate(f"/repos/{owner}/{repo}/issues/{number}/comments", installation_id)
+
+    async def create_issue_comment(self, owner: str, repo: str, number: int, body: str,
+                                   installation_id: int | None = None) -> dict[str, Any]:
+        r = await self._send("POST", f"/repos/{owner}/{repo}/issues/{number}/comments",
+                             installation_id, {"body": body})
+        return r.json()
+
+    async def update_issue_comment(self, owner: str, repo: str, comment_id: int, body: str,
+                                   installation_id: int | None = None) -> dict[str, Any]:
+        r = await self._send("PATCH", f"/repos/{owner}/{repo}/issues/comments/{comment_id}",
+                             installation_id, {"body": body})
+        return r.json()
+
+    async def create_check_run(self, owner: str, repo: str, payload: dict[str, Any],
+                               installation_id: int | None = None) -> dict[str, Any]:
+        r = await self._send("POST", f"/repos/{owner}/{repo}/check-runs", installation_id, payload)
+        return r.json()
+
+    async def update_check_run(self, owner: str, repo: str, check_run_id: int,
+                               payload: dict[str, Any],
+                               installation_id: int | None = None) -> dict[str, Any]:
+        r = await self._send("PATCH", f"/repos/{owner}/{repo}/check-runs/{check_run_id}",
+                             installation_id, payload)
+        return r.json()

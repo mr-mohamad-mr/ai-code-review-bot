@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 
 from .engine import ReviewEngine
-from .models import PullRequestRef, ReviewStatus
+from .models import PullRequestRef, ReviewResult, ReviewStatus
+from .publisher import ReviewPublisher
 from .store import Store
 from .webhook import SignatureError, decide, verify_signature
 
@@ -29,6 +30,8 @@ class Settings:
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
     allowed_repos: list[str] = field(default_factory=list)  # empty = all installations
+    publish: bool = True  # False = dry run: review and store, post nothing to GitHub
+    bot_login: str | None = None  # e.g. "my-review-bot[bot]"; tightens comment ownership checks
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -45,23 +48,41 @@ class Settings:
                    llm_api_key=os.environ.get("LLM_API_KEY"),
                    llm_base_url=os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1"),
                    llm_model=os.environ.get("LLM_MODEL", "gpt-4o-mini"),
-                   allowed_repos=repos)
+                   allowed_repos=repos,
+                   publish=os.environ.get("REVIEWBOT_DRY_RUN", "").lower() not in ("1", "true", "yes"),
+                   bot_login=os.environ.get("GITHUB_BOT_LOGIN") or None)
 
 
-async def run_review(engine: ReviewEngine, store: Store, review_id: int, pr: PullRequestRef) -> None:
+async def run_review(engine: ReviewEngine, store: Store, review_id: int, pr: PullRequestRef,
+                     publisher: ReviewPublisher | None = None) -> None:
     store.set_status(review_id, ReviewStatus.RUNNING)
+    check_id = await publisher.start(pr) if publisher else None
     try:
         result = await engine.review(pr)
     except Exception as e:  # never let a background task die silently
         log.exception("review %s failed", review_id)
-        store.set_status(review_id, ReviewStatus.FAILED, f"{type(e).__name__}: {e}"[:500])
+        reason = f"{type(e).__name__}: {e}"[:500]
+        store.set_status(review_id, ReviewStatus.FAILED, reason)
+        result = ReviewResult(pr=pr, status=ReviewStatus.FAILED, reason=reason)
+    else:
+        store.save_result(review_id, result)
+    if publisher is None:
         return
-    store.save_result(review_id, result)
+    try:
+        report = await publisher.publish(result, check_id, superseded=store.superseded(review_id))
+        store.save_publish(review_id, report.as_dict())
+    except Exception as e:
+        log.exception("publishing review %s failed", review_id)
+        store.save_publish(review_id, {"error": f"{type(e).__name__}: {e}"[:500]})
 
 
-def create_app(settings: Settings, engine: ReviewEngine, store: Store) -> FastAPI:
-    app = FastAPI(title="AI Code Review Bot", version="0.1.0")
+def create_app(settings: Settings, engine: ReviewEngine, store: Store,
+               publisher: ReviewPublisher | None = None) -> FastAPI:
+    app = FastAPI(title="AI Code Review Bot", version="0.2.0")
     app.state.settings, app.state.engine, app.state.store = settings, engine, store
+    if not settings.publish:
+        publisher = None
+    app.state.publisher = publisher
 
     @app.get("/healthz")
     async def healthz():
@@ -97,7 +118,7 @@ def create_app(settings: Settings, engine: ReviewEngine, store: Store) -> FastAP
         rid = store.claim_review(d.pr.full_name, d.pr.number, d.pr.head_sha, delivery)
         if rid is None:
             return {"status": "ignored", "reason": "commit already reviewed"}
-        background.add_task(run_review, engine, store, rid, d.pr)
+        background.add_task(run_review, engine, store, rid, d.pr, publisher)
         return {"status": "queued", "review_id": rid}
 
     @app.get("/reviews")
@@ -124,4 +145,5 @@ def build_default_app() -> FastAPI:  # pragma: no cover - wiring for `uvicorn re
     reg = default_registry()
     reg.register("openai", lambda: OpenAICompatProvider(api_key=s.llm_api_key, base_url=s.llm_base_url,
                                                         model=s.llm_model))
-    return create_app(s, ReviewEngine(gh, reg), Store(s.db_path))
+    return create_app(s, ReviewEngine(gh, reg), Store(s.db_path),
+                      ReviewPublisher(gh, bot_login=s.bot_login))

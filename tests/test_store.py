@@ -73,3 +73,34 @@ def test_concurrent_claims_single_winner(tmp_path):
     [t.join() for t in ts]
     assert len(wins) == 1
     s.close()
+
+
+def test_publish_column_roundtrip_and_superseded():
+    s = Store()
+    a = s.claim_review("o/r", 1, "sha1", "d1")
+    assert s.get(a)["publish"] == {} and not s.superseded(a)
+    s.save_publish(a, {"posted": 3})
+    assert s.get(a)["publish"] == {"posted": 3}
+    b = s.claim_review("o/r", 1, "sha2", "d2")
+    other = s.claim_review("o/r", 2, "sha9", "d3")
+    assert s.superseded(a) and not s.superseded(b) and not s.superseded(other)
+
+
+def test_migrates_stage1_database(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript("""CREATE TABLE reviews (id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL,
+        number INTEGER NOT NULL, head_sha TEXT NOT NULL, delivery_id TEXT, status TEXT NOT NULL,
+        provider TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+        findings TEXT NOT NULL DEFAULT '[]', files_reviewed TEXT NOT NULL DEFAULT '[]',
+        files_skipped TEXT NOT NULL DEFAULT '{}', dropped INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE (repo, number, head_sha));
+        INSERT INTO reviews (repo, number, head_sha, status, created_at, updated_at)
+        VALUES ('o/r', 1, 'old', 'done', 1, 1);""")
+    db.close()
+    s = Store(str(path))
+    assert s.get(1)["publish"] == {}
+    s.save_publish(1, {"posted": 1})
+    assert s.get(1)["publish"] == {"posted": 1}
+    s.close()

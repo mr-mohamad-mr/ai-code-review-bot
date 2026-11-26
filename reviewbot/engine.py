@@ -1,7 +1,9 @@
 """Review engine: config -> file selection -> provider batches -> validated findings."""
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 from typing import Protocol
 
 from .config import CONFIG_PATHS, ConfigError, RepoConfig, load_config
@@ -79,9 +81,15 @@ class ReviewEngine:
             out.append(cur)
         return out
 
-    @staticmethod
-    def validate(findings: list[Finding], files: list[FileDiff], cfg: RepoConfig
+    @classmethod
+    def validate(cls, findings: list[Finding], files: list[FileDiff], cfg: RepoConfig
                  ) -> tuple[list[Finding], int]:
+        kept, dropped, _ = cls.validate_all(findings, files, cfg)
+        return kept, dropped
+
+    @staticmethod
+    def validate_all(findings: list[Finding], files: list[FileDiff], cfg: RepoConfig
+                     ) -> tuple[list[Finding], int, bool]:
         """Keep findings on added lines of reviewed files, above the severity floor,
         deduplicated, most severe first, capped at max_comments."""
         added = {fd.path: set(fd.added_lines) for fd in files}
@@ -105,16 +113,18 @@ class ReviewEngine:
             seen.add(k)
             kept.append(f)
         kept.sort(key=lambda f: (-f.severity.rank, f.path, f.line))
-        if len(kept) > cfg.max_comments:
+        capped = len(kept) > cfg.max_comments
+        if capped:
             dropped += len(kept) - cfg.max_comments
             kept = kept[: cfg.max_comments]
-        return kept, dropped
+        return kept, dropped, capped
 
     async def review(self, pr: PullRequestRef) -> ReviewResult:
         try:
             cfg = await self.load_repo_config(pr)
         except ConfigError as e:
-            return ReviewResult(pr=pr, status=ReviewStatus.FAILED, reason=f"invalid .ai-review.yml: {e}")
+            return ReviewResult(pr=pr, status=ReviewStatus.FAILED, reason=f"invalid .ai-review.yml: {e}",
+                                config_error=str(e))
         if not cfg.enabled:
             return ReviewResult(pr=pr, status=ReviewStatus.SKIPPED, reason="disabled in config")
         if pr.draft and not cfg.review_drafts:
@@ -146,13 +156,45 @@ class ReviewEngine:
             return ReviewResult(pr=pr, status=ReviewStatus.FAILED, provider=provider.name,
                                 files_skipped=skipped, reason="provider failed: " + errors[0])
 
-        findings, dropped = self.validate(raw, selected, cfg)
-        result = ReviewResult(pr=pr, status=ReviewStatus.DONE, findings=findings,
+        findings, dropped, capped = self.validate_all(raw, selected, cfg)
+        findings = assign_fingerprints(findings, selected)
+        if not cfg.suggestions:
+            findings = [f.model_copy(update={"suggestion": None}) for f in findings]
+        result = ReviewResult(pr=pr, status=ReviewStatus.DONE, findings=findings, capped=capped,
+                              fail_on=cfg.fail_on, suggestions=cfg.suggestions,
                               files_reviewed=[f.path for f in selected], files_skipped=skipped,
                               dropped=dropped, provider=provider.name,
                               reason=(f"{len(errors)} of {len(batches)} batches failed" if errors else ""))
         result.summary = summarize(result)
         return result
+
+
+_LINE_REF = re.compile(r"\b(?:line|l\.?)\s*\d+\b", re.I)
+
+
+def _norm(text: str) -> str:
+    return " ".join(_LINE_REF.sub("", text).lower().split())
+
+
+def assign_fingerprints(findings: list[Finding], files: list[FileDiff]) -> list[Finding]:
+    """Give each finding an id that survives line shifts between pushes.
+
+    It hashes the file, category, message (line references stripped) and the
+    *content* of the flagged line, not its number, so the same issue on a line
+    that moved after a rebase or an edit above it keeps its id. Identical
+    issues on identical lines in one file are told apart by occurrence order.
+    """
+    text = {fd.path: fd.added_lines for fd in files}
+    seen: dict[str, int] = {}
+    fps: dict[int, str] = {}
+    for i in sorted(range(len(findings)), key=lambda i: (findings[i].path, findings[i].line)):
+        f = findings[i]
+        code = " ".join(text.get(f.path, {}).get(f.line, "").split())
+        base = "\x1f".join((f.path, f.category.lower(), _norm(f.message), code))
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        fps[i] = hashlib.sha256(f"{base}\x1f{n}".encode()).hexdigest()[:16]
+    return [f.model_copy(update={"fingerprint": fps[i]}) for i, f in enumerate(findings)]
 
 
 def summarize(r: ReviewResult) -> str:

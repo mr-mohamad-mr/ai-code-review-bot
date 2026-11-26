@@ -16,13 +16,32 @@ GitHub ──webhook──▶ /webhook (FastAPI)
                                     6. validate: only added lines, severity floor, dedupe, cap
                                     ▼
                                ReviewResult → Store (reviews table) → GET /reviews
+                                    ▼
+                               ReviewPublisher (skipped when REVIEWBOT_DRY_RUN=1)
+                                    1. check run "AI Code Review" → in_progress (before the review starts)
+                                    2. config invalid? → sticky config-error comment + failing check, stop
+                                    3. read our existing inline comments → fingerprints already on the PR
+                                    4. post only new findings: PR review(s) of ≤50 inline comments, ```suggestion blocks
+                                       422 "line could not be resolved" → bisect, list the bad one in the summary
+                                    5. edit earlier comments whose finding is gone → "✅ No longer flagged"
+                                    6. sticky summary issue comment (edited in place every push)
+                                    7. complete check run: conclusion from fail_on, annotations in batches of 50
 ```
+
+## Publishing rules
+* **Fingerprints, not line numbers.** Each finding gets a 16-hex id from file + category + message (line references stripped) + the *content* of the flagged line, with an occurrence index for identical lines. It is hidden in the comment (`<!-- reviewbot:fp=… -->`), so a rebase or an edit above the line does not re-post the comment.
+* **Ownership.** Only comments by a Bot account (or exactly `GITHUB_BOT_LOGIN`) count as ours; a human pasting a marker cannot suppress or get edited. Replies in a thread are ignored.
+* **Resolution is conservative.** An earlier comment is marked resolved only when its file was reviewed again (or left the PR / was deleted) and the finding list was not capped by `max_comments`. A resolved issue that comes back is posted again.
+* **Check run conclusion.** `failure` at/above `fail_on` (default `critical`; `none` never fails), `success` otherwise, `skipped` for disabled/draft/no files, `neutral` when the provider or GitHub failed (a bot outage never blocks merges), `failure` for an invalid config.
+* **Never noisy.** Reviews are posted with event `COMMENT` (blocking is the check run's job); no review is posted when nothing is new; the summary is edited, not re-posted, and not touched when unchanged.
+* **Stale results.** When a newer commit of the same PR has already been claimed, an older review only completes its own commit's check run, so the conversation never goes backwards.
+* **Permissions.** Needs `pull_requests: write`, `checks: write`, `contents: read`, `metadata: read`. Missing `checks: write` is logged and the review is still posted.
 
 ## Components
 | Module | Role |
 |---|---|
 | `webhook.py` | HMAC verification, event → `PullRequestRef` decision |
-| `github.py` | GitHub App auth (RS256 JWT, cached installation tokens), PR files, contents, raw diff |
+| `github.py` | GitHub App auth (RS256 JWT, cached installation tokens), PR files, contents, raw diff; reviews, review/issue comments, check runs |
 | `diff.py` | Unified diff parser with exact old/new line numbers; renames, binaries, deletions, "\ No newline" |
 | `config.py` | `.ai-review.yml` schema (strict), gitignore-style globs, default excludes (lockfiles, builds, images) |
 | `llm/` | `ReviewProvider` protocol, prompt builder (numbered diff lines), tolerant JSON parser, registry |
@@ -30,7 +49,8 @@ GitHub ──webhook──▶ /webhook (FastAPI)
 | `llm/openai_compat.py` | Any OpenAI-compatible endpoint (OpenAI, OpenRouter, local Ollama/vLLM) |
 | `engine.py` | Orchestration and validation; partial provider failures don't lose the review |
 | `store.py` | SQLite: delivery idempotency, review records, per-commit claim (BEGIN IMMEDIATE) |
-| `app.py` | Webhook + review API |
+| `publisher.py` | Inline review comments, suggestion blocks, sticky summary, check run + annotations, dedupe/resolution, config errors |
+| `app.py` | Webhook + review API; background task: check start → review → store → publish |
 
 ## Guarantees
 * Unsigned or wrongly signed requests are rejected before parsing.
@@ -39,6 +59,5 @@ GitHub ──webhook──▶ /webhook (FastAPI)
 * A provider error in one batch keeps findings from the others; only a total failure marks the review FAILED.
 
 ## Roadmap
-* Stage 2: post the review back to GitHub — one PR review with inline comments (+ suggestion blocks), summary comment, check run, stale-comment handling on new pushes, config error surfaced on the PR.
 * Stage 3: dashboard (reviews, findings by severity/repo, provider stats).
 * Stage 4: full test pass, demo data, Docker, final README.

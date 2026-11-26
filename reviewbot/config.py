@@ -10,6 +10,8 @@ Example::
     max_changed_lines: 1500      # per file; bigger files are skipped
     max_comments: 30
     review_drafts: false
+    fail_on: critical            # check run fails at/above this severity; "none" never fails
+    suggestions: true            # attach ```suggestion blocks when a fix is known
     include: ["**"]
     exclude: ["**/*.lock", "dist/**", "**/*.min.js"]
     instructions: |
@@ -58,6 +60,8 @@ class RepoConfig(BaseModel):
     max_changed_lines: int = Field(1500, ge=1, le=20000)
     max_comments: int = Field(30, ge=0, le=200)
     review_drafts: bool = False
+    fail_on: Severity | None = Severity.CRITICAL
+    suggestions: bool = True
     include: list[str] = ["**"]
     exclude: list[str] = []
     use_default_excludes: bool = True
@@ -67,6 +71,15 @@ class RepoConfig(BaseModel):
     @field_validator("min_severity", mode="before")
     @classmethod
     def _sev(cls, v):
+        return Severity.parse(v) if isinstance(v, str) else v
+
+    @field_validator("fail_on", mode="before")
+    @classmethod
+    def _fail_on(cls, v):
+        if v is None or (isinstance(v, str) and v.strip().lower() in ("none", "never", "off", "")):
+            return None
+        if v is False:
+            return None
         return Severity.parse(v) if isinstance(v, str) else v
 
     @field_validator("provider")

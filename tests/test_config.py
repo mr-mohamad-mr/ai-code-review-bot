@@ -67,3 +67,18 @@ def test_default_excludes_and_opt_out():
 def test_invalid_configs(text):
     with pytest.raises(ConfigError):
         load_config(text)
+
+
+@pytest.mark.parametrize("raw,expected", [("none", None), ("never", None), ("major", "major"),
+                                          ("high", "critical"), (False, None)])
+def test_fail_on_values(raw, expected):
+    from reviewbot.config import RepoConfig
+    cfg = RepoConfig.model_validate({"fail_on": raw})
+    assert (cfg.fail_on.value if cfg.fail_on else None) == expected
+
+
+def test_fail_on_rejects_garbage_and_defaults():
+    from reviewbot.config import RepoConfig
+    assert RepoConfig().fail_on.value == "critical" and RepoConfig().suggestions is True
+    with pytest.raises(ConfigError):
+        load_config("fail_on: sometimes")
