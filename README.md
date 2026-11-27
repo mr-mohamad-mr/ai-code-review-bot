@@ -1,20 +1,55 @@
 # AI Code Review Bot
 
-A GitHub App that reviews pull requests. It receives PR webhooks, reads the diff, runs a **pluggable review core** (an offline rule engine, or any OpenAI-compatible LLM including a free local model), and keeps only findings that sit on lines the PR actually added.
+A GitHub App that reviews pull requests. It receives PR webhooks, reads the diff, runs a **pluggable review core** (an offline rule engine, or any OpenAI-compatible LLM, including a free local model via Ollama), and keeps only findings that sit on lines the PR actually added. Results are posted as inline comments, a summary and a check run, and tracked in a built-in dashboard.
 
-> Work in progress — stages 1–2 of 4 done (backend core, posting reviews). Dashboard and Docker land next.
+Built by Mamad Mirza (full-stack developer, London, UK) — [GitHub](https://github.com/mr-mohamad-mr) · [LaborX](https://laborx.com/freelancers/users/id476418).
 
-## Features (so far)
+## Features
 - Secure webhook receiver: HMAC-SHA256 signature check, delivery dedupe, one review per commit
 - GitHub App auth: RS256 app JWT, cached installation tokens
 - Exact unified-diff parser (renames, deletions, binaries, multi-hunk line numbers)
 - Per-repo `.ai-review.yml`: provider, model, severity floor, include/exclude globs, size limits, custom instructions, disabled rules
-- Providers: `heuristic` (no API key, deterministic) and `openai` (OpenAI / OpenRouter / Ollama / vLLM)
-- Validation layer against hallucinated line numbers, duplicates, noise
-- Posts back to the PR: inline comments on the exact added line, one-click ```` ```suggestion ```` fixes, a sticky summary comment, and an `AI Code Review` check run with annotations
+- Providers: `heuristic` (no API key, deterministic, offline) and `openai` (OpenAI / OpenRouter / Ollama / vLLM)
+- Validation layer against hallucinated line numbers, duplicates and noise
+- Posts to the PR: inline comments on the exact added line, one-click ```` ```suggestion ```` fixes, a sticky summary comment, and an `AI Code Review` check run with annotations
 - No repeat comments on new pushes (content fingerprints survive line shifts); fixed issues are marked "no longer flagged"
 - An invalid `.ai-review.yml` is explained on the PR instead of failing silently
+- Dashboard: reviews, findings by severity / repository / category, provider stats, publish stats
 - `python -m reviewbot review-diff my.diff` — review a local diff, non-zero exit on major issues (CI gate)
+
+## Quick start
+```bash
+pip install -e ".[dev]"
+python -m pytest -q                       # all tests run offline
+git diff main | python -m reviewbot review-diff -
+
+# look at the dashboard with synthetic, clearly labelled demo data (no GitHub, no LLM)
+python -m reviewbot seed-demo --db demo.db
+REVIEWBOT_DB=demo.db python -m reviewbot serve     # http://localhost:8000/dashboard
+```
+
+## Run as a GitHub App
+1. Create a GitHub App with webhook URL `https://<host>/webhook`, a webhook secret, permissions: Pull requests (read & write), Contents (read), Checks (read & write), Issues (write); subscribe to **Pull request** events.
+2. Configure the environment (see table), then run it with Docker:
+```bash
+cp .env.example .env     # fill in; never commit it
+docker compose up --build
+```
+Compose starts in **dry-run** mode (reviews are stored, nothing is posted); set `REVIEWBOT_DRY_RUN=0` to post. Data lives in the `reviewbot-data` volume; the container runs as a non-root user with a `/healthz` healthcheck.
+
+## Environment
+| Variable | Meaning | Default |
+|---|---|---|
+| `GITHUB_WEBHOOK_SECRET` | secret used to verify webhook signatures | — |
+| `GITHUB_APP_ID` | GitHub App id | — |
+| `GITHUB_PRIVATE_KEY` / `GITHUB_PRIVATE_KEY_PATH` | App private key (PEM text or file path) | — |
+| `GITHUB_TOKEN` | personal token instead of an App (testing) | — |
+| `GITHUB_BOT_LOGIN` | bot account login, e.g. `my-bot[bot]`, tightens comment ownership | — |
+| `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | for `provider: openai` (Ollama: `http://localhost:11434/v1`) | `gpt-4o-mini` |
+| `ALLOWED_REPOS` | comma-separated `owner/repo` allow-list; empty = all | all |
+| `REVIEWBOT_DB` | SQLite path | `reviewbot.db` |
+| `REVIEWBOT_DRY_RUN` | `1` = review and store, post nothing | off |
+| `DASHBOARD_TOKEN` | require `?token=` or `Authorization: Bearer` for dashboard and `/api/*` | open |
 
 ## `.ai-review.yml` (all keys optional)
 ```yaml
@@ -26,17 +61,11 @@ max_comments: 30
 exclude: ["docs/**"]
 ```
 
-## Quick start
-```bash
-pip install -e ".[dev]"
-python -m pytest -q
-git diff main | python -m reviewbot review-diff -
-```
+## Dashboard
+`/dashboard` (reviews, findings by severity/repo/category, provider failure rate and average duration, publish stats), `/dashboard/reviews/{id}`, `/dashboard/findings?severity=&repo=`; JSON at `/api/stats` and `/api/findings`. `/healthz` and `/webhook` never require the token.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+## Tests
+`python -m pytest -q` — fully offline: GitHub is a stateful fake on `httpx.MockTransport` (`tests/fake_github.py`), including an end-to-end test webhook → engine → publisher → dashboard. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## License
 MIT — Mamad Mirza
-
-## Dashboard
-`/dashboard` shows reviews, findings by severity/repository/category, provider stats (failure rate, average duration) and publish stats. JSON: `/api/stats`, `/api/findings?severity=&repo=`. Set `DASHBOARD_TOKEN` to require `?token=` or `Authorization: Bearer`.

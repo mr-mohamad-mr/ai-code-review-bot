@@ -1,0 +1,12 @@
+# docker compose up --build
+# Reads secrets from a local .env (never commit it). Dry run by default: nothing is posted to GitHub.
+services:
+  reviewbot:
+    build: .
+    ports: ["8000:8000"]
+    env_file: [.env]
+    environment:
+      REVIEWBOT_DRY_RUN: "${REVIEWBOT_DRY_RUN:-1}"
+    volumes: ["reviewbot-data:/data"]
+volumes:
+  reviewbot-data:

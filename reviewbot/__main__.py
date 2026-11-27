@@ -1,6 +1,7 @@
 """CLI.
 
     python -m reviewbot serve [--host 0.0.0.0 --port 8000]
+    python -m reviewbot seed-demo [--db demo.db]
     python -m reviewbot review-diff changes.diff [--config .ai-review.yml] [--json]
 
 ``review-diff`` runs the configured provider on a local ``git diff`` with no
@@ -46,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("serve")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8000)
+    d = sub.add_parser("seed-demo", help="fill a SQLite db with labelled, synthetic demo reviews")
+    d.add_argument("--db", default="demo.db")
     r = sub.add_parser("review-diff")
     r.add_argument("diff", help="path to a unified diff, or - for stdin")
     r.add_argument("--config")
@@ -56,6 +59,15 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
         from .app import build_default_app
         uvicorn.run(build_default_app(), host=a.host, port=a.port)
+        return 0
+
+    if a.cmd == "seed-demo":
+        from .demo import seed_demo
+        from .store import Store
+        store = Store(a.db)
+        n = seed_demo(store)
+        store.close()
+        print(f"seeded {n} demo review(s) into {a.db}")
         return 0
 
     text = sys.stdin.read() if a.diff == "-" else Path(a.diff).read_text()

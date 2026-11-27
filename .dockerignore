@@ -1,0 +1,12 @@
+.git
+tests
+docs
+__pycache__
+*.pyc
+.pytest_cache
+*.db
+*.db-wal
+*.db-shm
+.env
+*.pem
+PROJECT_LOG.md
