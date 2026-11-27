@@ -7,7 +7,7 @@ Up to 2 stages a day (09:00 / 17:00 Tehran), skipped when usage is high. Each st
 - [x] Stage 1 — architecture + backend core (2026-11-25) — 128 tests passed
 - [x] Stage 2 — inline comments (2026-11-26) — 183 tests passed
 - [x] Stage 3 — dashboard (2026-11-26) — 193 tests passed
-- [x] Stage 4 — final pass (2026-11-27) — 199 tests passed; publication below. Original plan: final pass + publication (public repo mr-mohamad-mr/ai-code-review-bot, CV entry, profile README featured), then assign headless-commerce (b3be1177-ac05-46e8-a0f2-f4fe762b5b56)
+- [x] Stage 4 build (2026-11-27) — 199 tests. PUBLICATION PENDING: connector has no repo-create; browser has no GitHub login. Next run: if repo mr-mohamad-mr/ai-code-review-bot exists (repo_get), git push, verify public, CV, profile README, message headless-commerce, cancel task. Do not rebuild. Original plan: final pass + publication (public repo mr-mohamad-mr/ai-code-review-bot, CV entry, profile README featured), then assign headless-commerce (b3be1177-ac05-46e8-a0f2-f4fe762b5b56)
 
 ## Stage 1 — 2026-11-25
 Built (Python 3.12, FastAPI, pydantic v2, httpx, PyYAML, PyJWT[crypto], SQLite):
