@@ -1,5 +1,7 @@
 # AI Code Review Bot
 
+[![CI](https://github.com/mr-mohamad-mr/ai-code-review-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/mr-mohamad-mr/ai-code-review-bot/actions/workflows/ci.yml)
+
 A GitHub App that reviews pull requests. It receives PR webhooks, reads the diff, runs a **pluggable review core** (an offline rule engine, or any OpenAI-compatible LLM, including a free local model via Ollama), and keeps only findings that sit on lines the PR actually added. Results are posted as inline comments, a summary and a check run, and tracked in a built-in dashboard.
 
 Built by Mamad Mirza (full-stack developer, London, UK) — [GitHub](https://github.com/mr-mohamad-mr) · [LaborX](https://laborx.com/freelancers/users/id476418).
