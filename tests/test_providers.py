@@ -159,3 +159,19 @@ def test_registry():
 async def test_heuristic_suggestions(line, suggestion):
     [f] = await HeuristicProvider().review(req(added([line])))
     assert f.suggestion == suggestion
+
+
+@pytest.mark.parametrize("line,rule", [
+    ("-----BEGIN RSA PRIVATE KEY-----", "private-key-block"),
+    ("const x = eval(input)", "js-eval"),
+    ("const f = new Function('a', body)", "js-eval"),
+    ("obj = pickle.loads(blob)", "py-pickle-load"),
+    ("if (a == b) {", "js-loose-equality"),
+])
+async def test_more_rules_fire(line, rule):
+    path = "a.ts" if rule.startswith("js") else "m.py"
+    assert (1, rule) in await rule_ids([line], path=path)
+
+
+async def test_yaml_load_with_safe_loader_is_quiet():
+    assert await rule_ids(["d = yaml.load(fh, Loader=yaml.SafeLoader)"]) == []
