@@ -115,3 +115,51 @@ async def test_raw_diff_uses_diff_media_type():
     c = GitHubClient(token="t", transport=httpx.MockTransport(handler))
     assert (await c.get_pr_diff("o", "r", 3)).startswith("diff --git")
     await c.aclose()
+
+
+async def test_app_auth_requires_installation_id(keypair):
+    pem, _ = keypair
+    c = GitHubClient(app_id=1, private_key=pem, transport=httpx.MockTransport(
+        lambda req: httpx.Response(500)))
+    with pytest.raises(ValueError, match="installation_id"):
+        await c.list_pr_files("o", "r", 1)
+    await c.aclose()
+
+
+def test_app_jwt_without_credentials_raises():
+    c = GitHubClient(token="t")
+    with pytest.raises(ValueError, match="app credentials"):
+        c.app_jwt()
+
+
+async def test_get_file_directory_listing_is_none():
+    c = GitHubClient(token="t", transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json=[{"type": "file", "name": "a"}])))
+    assert await c.get_file("o", "r", "docs", "main") is None
+    await c.aclose()
+
+
+async def test_get_file_returns_plain_content_when_not_base64():
+    c = GitHubClient(token="t", transport=httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"type": "file", "content": "raw text"})))
+    assert await c.get_file("o", "r", "a.txt", "main") == "raw text"
+    await c.aclose()
+
+
+async def test_get_file_reraises_non_404_errors():
+    c = GitHubClient(token="t", transport=httpx.MockTransport(
+        lambda req: httpx.Response(500, json={"message": "boom"})))
+    with pytest.raises(GitHubError) as ei:
+        await c.get_file("o", "r", "a.txt", "main")
+    assert ei.value.status == 500
+    await c.aclose()
+
+
+async def test_error_with_non_json_body_uses_text():
+    c = GitHubClient(token="t", transport=httpx.MockTransport(
+        lambda req: httpx.Response(502, text="Bad Gateway")))
+    with pytest.raises(GitHubError) as ei:
+        await c.list_pr_files("o", "r", 1)
+    assert ei.value.status == 502
+    assert "Bad Gateway" in str(ei.value)
+    await c.aclose()
