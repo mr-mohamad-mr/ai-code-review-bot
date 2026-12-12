@@ -170,3 +170,46 @@ def test_engine_crash_still_completes_check_run(pr_payload):
     assert c.get(f"/reviews/{rid}").json()["status"] == "failed"
     [run] = fake.check_runs.values()
     assert run["status"] == "completed" and run["conclusion"] == "neutral"
+
+
+def test_oversized_payload_is_413(make_client):
+    from reviewbot.app import MAX_BODY
+    client, _ = make_client()
+    r = client.post("/webhook", content=b"x" * (MAX_BODY + 1), headers={
+        "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "big"})
+    assert r.status_code == 413
+
+
+def test_json_array_body_is_400_and_not_recorded_as_delivery(make_client):
+    client, store = make_client()
+    body = b"[1, 2]"
+    r = client.post("/webhook", content=body, headers={
+        "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": "arr", "X-Hub-Signature-256": sign(SECRET, body)})
+    assert r.status_code == 400
+    assert store.record_delivery("arr", "pull_request") is True  # nothing was recorded by the failed attempt
+
+
+def test_settings_from_env_reads_key_file_and_parses_lists_and_flags(monkeypatch, tmp_path):
+    for k in ("GITHUB_PRIVATE_KEY", "DASHBOARD_TOKEN", "GITHUB_BOT_LOGIN", "REVIEWBOT_DRY_RUN"):
+        monkeypatch.delenv(k, raising=False)
+    key = tmp_path / "app.pem"
+    key.write_text("-----BEGIN KEY-----\nabc\n-----END KEY-----\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PATH", str(key))
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "s3")
+    monkeypatch.setenv("ALLOWED_REPOS", " a/b , ,c/d,")
+    monkeypatch.setenv("REVIEWBOT_DRY_RUN", "YES")
+    monkeypatch.setenv("DASHBOARD_TOKEN", "")
+    s = Settings.from_env()
+    assert s.private_key.startswith("-----BEGIN KEY-----")
+    assert s.webhook_secret == "s3"
+    assert s.allowed_repos == ["a/b", "c/d"]
+    assert s.publish is False
+    assert s.dashboard_token is None and s.bot_login is None
+
+
+def test_settings_from_env_inline_key_wins_over_path_and_defaults_publish(monkeypatch):
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY", "inline")
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PATH", "/does/not/exist")
+    monkeypatch.delenv("REVIEWBOT_DRY_RUN", raising=False)
+    s = Settings.from_env()
+    assert s.private_key == "inline" and s.publish is True
