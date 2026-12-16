@@ -58,3 +58,10 @@ def test_malformed_payload(pr_payload):
     del pr_payload["pull_request"]["head"]
     d = decide("pull_request", pr_payload)
     assert not d.review and d.reason.startswith("malformed")
+
+
+def test_non_ascii_signature_header_is_rejected_not_crashed():
+    # str-vs-str hmac.compare_digest raises TypeError on non-ASCII input,
+    # which used to surface as a 500 instead of a clean SignatureError.
+    with pytest.raises(SignatureError):
+        verify_signature("k", b"{}", "sha256=\u00e9\u00e9")

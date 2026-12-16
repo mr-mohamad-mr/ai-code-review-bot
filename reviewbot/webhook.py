@@ -25,7 +25,7 @@ def verify_signature(secret: str, body: bytes, header: str | None) -> None:
         raise SignatureError("webhook secret not configured")
     if not header or not header.startswith("sha256="):
         raise SignatureError("missing or malformed signature")
-    if not hmac.compare_digest(sign(secret, body), header.strip()):
+    if not hmac.compare_digest(sign(secret, body).encode(), header.strip().encode("utf-8", "replace")):
         raise SignatureError("signature mismatch")
 
 
