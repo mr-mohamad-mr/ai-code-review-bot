@@ -4,16 +4,18 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass, field
 
 from urllib.parse import quote
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 from . import dashboard as dash
 
 from .engine import ReviewEngine
+from .metrics import CONTENT_TYPE as METRICS_CONTENT_TYPE, Metrics, bounded
 from .models import PullRequestRef, ReviewResult, ReviewStatus
 from .publisher import ReviewPublisher
 from .store import Store
@@ -61,9 +63,11 @@ class Settings:
 
 
 async def run_review(engine: ReviewEngine, store: Store, review_id: int, pr: PullRequestRef,
-                     publisher: ReviewPublisher | None = None) -> None:
+                     publisher: ReviewPublisher | None = None,
+                     metrics: Metrics | None = None) -> None:
     store.set_status(review_id, ReviewStatus.RUNNING)
     check_id = await publisher.start(pr) if publisher else None
+    started = time.perf_counter()
     try:
         result = await engine.review(pr)
     except Exception as e:  # never let a background task die silently
@@ -73,20 +77,42 @@ async def run_review(engine: ReviewEngine, store: Store, review_id: int, pr: Pul
         result = ReviewResult(pr=pr, status=ReviewStatus.FAILED, reason=reason)
     else:
         store.save_result(review_id, result)
+    if metrics is not None:
+        _record_review(metrics, result, time.perf_counter() - started)
     if publisher is None:
+        if metrics is not None:
+            metrics.publish("skipped")
         return
     try:
         report = await publisher.publish(result, check_id, superseded=store.superseded(review_id))
         store.save_publish(review_id, report.as_dict())
+        if metrics is not None:
+            metrics.publish("ok")
     except Exception as e:
         log.exception("publishing review %s failed", review_id)
         store.save_publish(review_id, {"error": f"{type(e).__name__}: {e}"[:500]})
+        if metrics is not None:
+            metrics.publish("error")
+
+
+def _record_review(metrics: Metrics, result: ReviewResult, seconds: float) -> None:
+    provider = bounded(result.provider or "none")
+    metrics.reviews.inc(status=bounded(result.status.value, [s.value for s in ReviewStatus]),
+                        provider=provider)
+    metrics.review_seconds.observe(seconds, provider=provider)
+    for f in result.findings:
+        metrics.findings.inc(severity=f.severity.value)
+    if result.dropped:
+        metrics.dropped.inc(result.dropped)
 
 
 def create_app(settings: Settings, engine: ReviewEngine, store: Store,
-               publisher: ReviewPublisher | None = None) -> FastAPI:
+               publisher: ReviewPublisher | None = None,
+               metrics: Metrics | None = None) -> FastAPI:
     app = FastAPI(title="AI Code Review Bot", version="0.3.0")
     app.state.settings, app.state.engine, app.state.store = settings, engine, store
+    metrics = metrics or Metrics()
+    app.state.metrics = metrics
     if not settings.publish:
         publisher = None
     app.state.publisher = publisher
@@ -99,33 +125,43 @@ def create_app(settings: Settings, engine: ReviewEngine, store: Store,
     async def webhook(request: Request, background: BackgroundTasks):
         body = await request.body()
         if len(body) > MAX_BODY:
+            metrics.webhook("too_large")
             raise HTTPException(413, "payload too large")
         try:
             verify_signature(settings.webhook_secret, body, request.headers.get("x-hub-signature-256"))
         except SignatureError as e:
+            metrics.webhook("unauthorized")
             raise HTTPException(401, str(e))
         event = request.headers.get("x-github-event", "")
         delivery = request.headers.get("x-github-delivery", "")
         if not event or not delivery:
+            metrics.webhook("bad_request")
             raise HTTPException(400, "missing X-GitHub-Event or X-GitHub-Delivery")
         try:
             payload = json.loads(body)
         except ValueError:
+            metrics.webhook("bad_request")
             raise HTTPException(400, "body is not JSON")
         if not isinstance(payload, dict):
+            metrics.webhook("bad_request")
             raise HTTPException(400, "body must be a JSON object")
         if not store.record_delivery(delivery, event):
+            metrics.webhook("duplicate")
             return {"status": "duplicate", "delivery": delivery}
 
         d = decide(event, payload)
         if not d.review or d.pr is None:
+            metrics.webhook("ignored")
             return {"status": "ignored", "reason": d.reason}
         if settings.allowed_repos and d.pr.full_name not in settings.allowed_repos:
+            metrics.webhook("ignored")
             return {"status": "ignored", "reason": "repository not allowed"}
         rid = store.claim_review(d.pr.full_name, d.pr.number, d.pr.head_sha, delivery)
         if rid is None:
+            metrics.webhook("ignored")
             return {"status": "ignored", "reason": "commit already reviewed"}
-        background.add_task(run_review, engine, store, rid, d.pr, publisher)
+        metrics.webhook("queued")
+        background.add_task(run_review, engine, store, rid, d.pr, publisher, metrics)
         return {"status": "queued", "review_id": rid}
 
     @app.get("/reviews")
@@ -151,6 +187,11 @@ def create_app(settings: Settings, engine: ReviewEngine, store: Store,
 
     def _all():
         return store.list(limit=500)
+
+    @app.get("/metrics")
+    async def prometheus_metrics(request: Request):
+        _auth(request)  # same DASHBOARD_TOKEN guard; Prometheus sends it as a Bearer token
+        return Response(metrics.render(), media_type=METRICS_CONTENT_TYPE)
 
     @app.get("/api/stats")
     async def api_stats(request: Request):
