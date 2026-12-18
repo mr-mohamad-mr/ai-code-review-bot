@@ -1,5 +1,9 @@
 # Architecture
 
+![Architecture diagram](architecture.svg)
+
+The diagram source is `docs/diagram/architecture.json` (fireworks-tech-graph, Style 1). Re-render with `fireworks.py render architecture docs/diagram/architecture.json docs/architecture.svg` and check it with `fireworks.py check docs/architecture.svg`.
+
 ```
 GitHub ──webhook──▶ /webhook (FastAPI)
                      │ verify X-Hub-Signature-256 (HMAC, constant time)
@@ -51,16 +55,18 @@ GitHub ──webhook──▶ /webhook (FastAPI)
 | `store.py` | SQLite: delivery idempotency, review records, per-commit claim (BEGIN IMMEDIATE) |
 | `publisher.py` | Inline review comments, suggestion blocks, sticky summary, check run + annotations, dedupe/resolution, config errors |
 | `app.py` | Webhook + review API; background task: check start → review → store → publish |
+| `metrics.py` | Dependency-free Prometheus counters and histogram (RED), bounded labels, 50-series cap per metric; served at `/metrics` |
 
 ## Guarantees
 * Unsigned or wrongly signed requests are rejected before parsing.
 * A redelivered webhook and a second event for an already reviewed commit do not trigger a second review; a FAILED review can be retried.
 * Model output can never place a comment on a line that isn't an added line of a reviewed file (hallucinated lines are dropped and counted).
 * A provider error in one batch keeps findings from the others; only a total failure marks the review FAILED.
+* Diff lines are split on `\n` only, so form feeds or U+2028 inside source lines cannot shift line numbers (checked by property-based tests).
 
 ## Roadmap
-* Stage 3: dashboard (reviews, findings by severity/repo, provider stats).
-* Stage 4: full test pass, demo data, Docker, final README.
+* Structured JSON logs with the delivery id as correlation id.
+* OpenTelemetry traces around provider calls.
 
 ## Dashboard (stage 3)
 `dashboard.py` is pure: `compute_stats(store.list())` aggregates review records; renderers return escaped HTML strings. `app.py` wires routes behind an optional `DASHBOARD_TOKEN`.

@@ -6,6 +6,8 @@ A GitHub App that reviews pull requests. It receives PR webhooks, reads the diff
 
 Built by Mamad Mirza (full-stack developer, London, UK) — [GitHub](https://github.com/mr-mohamad-mr) · [LaborX](https://laborx.com/freelancers/users/id476418).
 
+![Architecture: GitHub pull request events go to /webhook, the review engine, providers and the SQLite store; the publisher posts back to the GitHub API; the dashboard and /metrics read the results](docs/architecture.svg)
+
 ## Features
 - Secure webhook receiver: HMAC-SHA256 signature check, delivery dedupe, one review per commit
 - GitHub App auth: RS256 app JWT, cached installation tokens
@@ -17,6 +19,7 @@ Built by Mamad Mirza (full-stack developer, London, UK) — [GitHub](https://git
 - No repeat comments on new pushes (content fingerprints survive line shifts); fixed issues are marked "no longer flagged"
 - An invalid `.ai-review.yml` is explained on the PR instead of failing silently
 - Dashboard: reviews, findings by severity / repository / category, provider stats, publish stats
+- Prometheus `/metrics`: webhook outcomes, reviews by status and provider, review duration histogram, findings by severity, publish outcomes (no extra dependency, bounded labels)
 - `python -m reviewbot review-diff my.diff` — review a local diff, non-zero exit on major issues (CI gate)
 
 ## Quick start
@@ -51,7 +54,7 @@ Compose starts in **dry-run** mode (reviews are stored, nothing is posted); set 
 | `ALLOWED_REPOS` | comma-separated `owner/repo` allow-list; empty = all | all |
 | `REVIEWBOT_DB` | SQLite path | `reviewbot.db` |
 | `REVIEWBOT_DRY_RUN` | `1` = review and store, post nothing | off |
-| `DASHBOARD_TOKEN` | require `?token=` or `Authorization: Bearer` for dashboard and `/api/*` | open |
+| `DASHBOARD_TOKEN` | require `?token=` or `Authorization: Bearer` for dashboard, `/api/*` and `/metrics` | open |
 
 ## `.ai-review.yml` (all keys optional)
 ```yaml
@@ -66,8 +69,38 @@ exclude: ["docs/**"]
 ## Dashboard
 `/dashboard` (reviews, findings by severity/repo/category, provider failure rate and average duration, publish stats), `/dashboard/reviews/{id}`, `/dashboard/findings?severity=&repo=`; JSON at `/api/stats` and `/api/findings`. `/healthz` and `/webhook` never require the token.
 
+## Metrics
+`GET /metrics` serves the Prometheus text format. Labels come only from small fixed sets (outcome, status, provider, severity); repo names, PR numbers and error text stay in logs and the store, and every metric is capped at 50 series.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `reviewbot_webhook_deliveries_total` | counter | `outcome`: queued, duplicate, ignored, unauthorized, bad_request, too_large |
+| `reviewbot_reviews_total` | counter | `status`, `provider` |
+| `reviewbot_review_duration_seconds` | histogram | `provider` |
+| `reviewbot_findings_total` | counter | `severity` |
+| `reviewbot_findings_dropped_total` | counter | — |
+| `reviewbot_publish_total` | counter | `outcome`: ok, error, skipped (dry run) |
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: reviewbot
+    authorization: { credentials: <DASHBOARD_TOKEN> }   # only when the token is set
+    static_configs: [{ targets: ["reviewbot:8000"] }]
+```
+Example alert: `sum(rate(reviewbot_reviews_total{status="failed"}[15m])) / sum(rate(reviewbot_reviews_total[15m])) > 0.2`.
+
 ## Tests
-`python -m pytest -q` — fully offline: GitHub is a stateful fake on `httpx.MockTransport` (`tests/fake_github.py`), including an end-to-end test webhook → engine → publisher → dashboard. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+`python -m pytest -q` — fully offline: GitHub is a stateful fake on `httpx.MockTransport` (`tests/fake_github.py`), including an end-to-end test webhook → engine → publisher → dashboard. The diff parser also has property-based tests (Hypothesis, `tests/test_diff_properties.py`) that generate thousands of hunks and check roundtrip, line numbering and rejection of malformed hunks; they found that form feeds inside a source line broke parsing (fixed). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Built with skills
+Patterns taken from agent skills in [Mamad's skills library](https://github.com/mr-mohamad-mr/agent-skills-index):
+
+| Skill | Source | Used for |
+|---|---|---|
+| fireworks-tech-graph | [yizhiyanhua-ai/fireworks-tech-graph](https://github.com/yizhiyanhua-ai/fireworks-tech-graph) | architecture diagram (`docs/architecture.svg`, source `docs/diagram/architecture.json`, validated with its `check` command) |
+| property-based-testing | [trailofbits/skills](https://github.com/trailofbits/skills) | roundtrip and invariant properties for the diff parser |
+| observability-and-instrumentation | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | RED metrics, bounded label cardinality, symptom-based alert example |
 
 ## License
 MIT — Mamad Mirza

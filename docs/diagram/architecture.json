@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "style": 1,
+  "width": 1000,
+  "height": 700,
+  "title": "AI Code Review Bot",
+  "subtitle": "GitHub App: webhook to review to inline comments, check run and dashboard",
+  "containers": [
+    {
+      "id": "github",
+      "x": 40,
+      "y": 100,
+      "width": 920,
+      "height": 110,
+      "label": "GitHub"
+    },
+    {
+      "id": "bot",
+      "x": 40,
+      "y": 250,
+      "width": 920,
+      "height": 150,
+      "label": "reviewbot (FastAPI)"
+    },
+    {
+      "id": "data",
+      "x": 40,
+      "y": 440,
+      "width": 920,
+      "height": 140,
+      "label": "Providers, storage and dashboard"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "pr",
+      "kind": "rect",
+      "x": 70,
+      "y": 135,
+      "width": 170,
+      "height": 54,
+      "label": "Pull request",
+      "sublabel": "opened / synchronize",
+      "fill": "#eff6ff",
+      "stroke": "#3b82f6",
+      "flat": true
+    },
+    {
+      "id": "ghapi",
+      "kind": "rect",
+      "x": 720,
+      "y": 135,
+      "width": 210,
+      "height": 54,
+      "label": "GitHub REST API",
+      "sublabel": "App JWT + install token",
+      "fill": "#eff6ff",
+      "stroke": "#3b82f6",
+      "flat": true
+    },
+    {
+      "id": "webhook",
+      "kind": "rect",
+      "x": 70,
+      "y": 300,
+      "width": 170,
+      "height": 60,
+      "label": "/webhook",
+      "sublabel": "HMAC + dedupe",
+      "fill": "#fff7ed",
+      "stroke": "#f97316",
+      "flat": true
+    },
+    {
+      "id": "engine",
+      "kind": "double_rect",
+      "x": 300,
+      "y": 300,
+      "width": 190,
+      "height": 60,
+      "label": "Review engine",
+      "sublabel": "diff + .ai-review.yml",
+      "fill": "#faf5ff",
+      "stroke": "#8b5cf6",
+      "flat": true
+    },
+    {
+      "id": "publisher",
+      "kind": "rect",
+      "x": 560,
+      "y": 300,
+      "width": 180,
+      "height": 60,
+      "label": "Publisher",
+      "sublabel": "comments + check run",
+      "fill": "#fff7ed",
+      "stroke": "#f97316",
+      "flat": true
+    },
+    {
+      "id": "metrics",
+      "kind": "rect",
+      "x": 790,
+      "y": 300,
+      "width": 140,
+      "height": 60,
+      "label": "/metrics",
+      "sublabel": "Prometheus",
+      "fill": "#ecfdf5",
+      "stroke": "#10b981",
+      "flat": true
+    },
+    {
+      "id": "llm",
+      "kind": "double_rect",
+      "x": 70,
+      "y": 490,
+      "width": 200,
+      "height": 60,
+      "label": "Providers",
+      "sublabel": "heuristic / OpenAI / Ollama",
+      "fill": "#faf5ff",
+      "stroke": "#8b5cf6",
+      "flat": true
+    },
+    {
+      "id": "store",
+      "kind": "cylinder",
+      "x": 400,
+      "y": 490,
+      "width": 160,
+      "height": 60,
+      "label": "SQLite store",
+      "sublabel": "reviews + findings",
+      "fill": "#ecfdf5",
+      "stroke": "#10b981"
+    },
+    {
+      "id": "dash",
+      "kind": "rect",
+      "x": 700,
+      "y": 490,
+      "width": 200,
+      "height": 60,
+      "label": "Dashboard",
+      "sublabel": "/dashboard + /api",
+      "fill": "#eff6ff",
+      "stroke": "#3b82f6",
+      "flat": true
+    }
+  ],
+  "arrows": [
+    {
+      "id": "event",
+      "source": "pr",
+      "target": "webhook",
+      "source_port": "bottom",
+      "target_port": "top",
+      "flow": "control",
+      "label": "event"
+    },
+    {
+      "id": "review",
+      "source": "webhook",
+      "target": "engine",
+      "source_port": "right",
+      "target_port": "left",
+      "flow": "control",
+      "label": "review"
+    },
+    {
+      "id": "ask",
+      "source": "engine",
+      "target": "llm",
+      "source_port": "bottom",
+      "target_port": "top",
+      "flow": "data",
+      "label": "prompt",
+      "corridor_y": [
+        420
+      ]
+    },
+    {
+      "id": "findings",
+      "source": "engine",
+      "target": "publisher",
+      "source_port": "right",
+      "target_port": "left",
+      "flow": "data",
+      "label": "findings"
+    },
+    {
+      "id": "post",
+      "source": "publisher",
+      "target": "ghapi",
+      "source_port": "top",
+      "target_port": "bottom",
+      "flow": "write",
+      "label": "post"
+    },
+    {
+      "id": "save",
+      "source": "engine",
+      "target": "store",
+      "source_port": "bottom",
+      "target_port": "top",
+      "flow": "write",
+      "label": "save",
+      "corridor_y": [
+        420
+      ]
+    },
+    {
+      "id": "read",
+      "source": "store",
+      "target": "dash",
+      "source_port": "right",
+      "target_port": "left",
+      "flow": "read",
+      "label": "stats"
+    },
+    {
+      "id": "observe",
+      "source": "publisher",
+      "target": "metrics",
+      "source_port": "right",
+      "target_port": "left",
+      "flow": "data",
+      "label": "RED"
+    }
+  ],
+  "legend_orientation": "horizontal",
+  "legend_x": 48,
+  "legend_y": 610,
+  "legend_locked": true,
+  "legend": [
+    {
+      "flow": "control",
+      "label": "control"
+    },
+    {
+      "flow": "data",
+      "label": "data"
+    },
+    {
+      "flow": "write",
+      "label": "write"
+    },
+    {
+      "flow": "read",
+      "label": "read"
+    }
+  ],
+  "footer": "Diagram made with fireworks-tech-graph (Style 1, Flat Icon)",
+  "footer_x": 48,
+  "footer_y": 660
+}
