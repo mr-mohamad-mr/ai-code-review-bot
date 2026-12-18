@@ -87,6 +87,21 @@ class FileDiff:
         return "\n".join(out)
 
 
+def _split_lines(text: str) -> list[str]:
+    """Split diff text on newlines only.
+
+    ``str.splitlines()`` also breaks on form feed, vertical tab, U+2028 and
+    other separators that can legitimately appear *inside* a source line
+    (form feeds are common in C and Emacs-style Python files), which corrupts
+    hunk line counts. Diffs are newline-delimited; a trailing CR (CRLF files)
+    is dropped as before.
+    """
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
+
+
 def parse_patch(patch: str, path: str, *, status: str = "modified",
                 old_path: str | None = None) -> FileDiff:
     """Parse a single-file patch (hunks only, as the GitHub files API returns)."""
@@ -94,7 +109,7 @@ def parse_patch(patch: str, path: str, *, status: str = "modified",
     if patch is None:
         fd.binary = True
         return fd
-    fd.hunks = _parse_hunks(patch.splitlines(), path)
+    fd.hunks = _parse_hunks(_split_lines(patch), path)
     return fd
 
 
@@ -155,7 +170,7 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
     """Parse a multi-file ``git diff`` output."""
     files: list[FileDiff] = []
     blocks: list[list[str]] = []
-    for raw in text.splitlines():
+    for raw in _split_lines(text):
         if raw.startswith("diff --git "):
             blocks.append([raw])
         elif blocks:
