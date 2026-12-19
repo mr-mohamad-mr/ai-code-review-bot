@@ -94,13 +94,26 @@ Example alert: `sum(rate(reviewbot_reviews_total{status="failed"}[15m])) / sum(r
 `python -m pytest -q` — fully offline: GitHub is a stateful fake on `httpx.MockTransport` (`tests/fake_github.py`), including an end-to-end test webhook → engine → publisher → dashboard. The diff parser also has property-based tests (Hypothesis, `tests/test_diff_properties.py`) that generate thousands of hunks and check roundtrip, line numbering and rejection of malformed hunks; they found that form feeds inside a source line broke parsing (fixed). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Built with skills
-Patterns taken from agent skills in [Mamad's skills library](https://github.com/mr-mohamad-mr/agent-skills-index):
+Patterns taken from agent skills in [Mamad's skills library](https://github.com/mr-mohamad-mr/agent-skills-index). Each skill was read in full and applied to the code below; none of their text ships in this repo.
 
-| Skill | Source | Used for |
+| Skill | Source | What it changed here |
 |---|---|---|
+| security-and-hardening | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | `/reviews` API now needs the dashboard token; security headers (CSP `default-src 'none'`, nosniff, `X-Frame-Options: DENY`, no-referrer, COOP); webhook body size capped while streaming, before HMAC |
+| agent-security-hardening | [affaan-m/ECC](https://github.com/affaan-m/ECC) | PR title/body sent to the model inside a per-request nonce `<untrusted-…>` block, diffs in a fence the content cannot close, model output markers defanged before posting ([ADR-0004](docs/adr/0004-untrusted-pr-content-in-prompts.md)) |
+| sharp-edges | [trailofbits/skills](https://github.com/trailofbits/skills) | `.ai-review.yml` read from the base commit so a PR cannot switch its own review off ([ADR-0003](docs/adr/0003-repo-config-from-base-branch.md)); `serve` binds 127.0.0.1 by default (Docker opts into 0.0.0.0) |
+| property-based-testing | [trailofbits/skills](https://github.com/trailofbits/skills) | Hypothesis properties for the diff parser, and one proving untrusted text can never close the prompt block or fence |
+| tdd | [mattpocock/skills](https://github.com/mattpocock/skills) | each fix landed red-to-green in `tests/test_hardening.py` |
+| verification-before-completion | [obra/superpowers](https://github.com/obra/superpowers) | every fix checked by reverting it and watching its test fail; full suite run before each commit |
+| observability-and-instrumentation | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Prometheus `/metrics` (RED, bounded labels); `LOG_FORMAT=json` structured logs carrying `delivery_id`, with a test that no secret reaches the log |
+| performance-optimization | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | measured before changing; `/reviews?limit=500` 167–234 ms → 57–68 ms ([docs/PERF.md](docs/PERF.md)) |
+| ci-cd-and-automation | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | CI split into lint (ruff), test matrix 3.11/3.12 and dependency audit, with concurrency and timeouts |
+| gha-security-review | [getsentry/skills](https://github.com/getsentry/skills) | workflow review: read-only `permissions`, `persist-credentials: false`, no untrusted input in `run:` |
+| supply-chain-risk-auditor | [trailofbits/skills](https://github.com/trailofbits/skills) | audit of 9 direct and 22 locked transitive deps (no known advisories); `pip-audit` gate in CI; `uv.lock` committed |
+| modern-python | [trailofbits/skills](https://github.com/trailofbits/skills) | ruff config (E,F,W,B,UP,I,S,SIM,RUF) with every finding fixed, `StrEnum`, `collections.abc`, `datetime.UTC` |
+| documentation-and-adrs | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | [ADRs 0001–0005](docs/adr/README.md): providers, SQLite idempotency, base-branch config, untrusted prompt content, STRIDE threat model |
+| design-doc-mermaid | [spillwavesolutions/design-doc-mermaid](https://github.com/spillwavesolutions/design-doc-mermaid) | webhook-to-review sequence diagram in [ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | fireworks-tech-graph | [yizhiyanhua-ai/fireworks-tech-graph](https://github.com/yizhiyanhua-ai/fireworks-tech-graph) | architecture diagram (`docs/architecture.svg`, source `docs/diagram/architecture.json`, validated with its `check` command) |
-| property-based-testing | [trailofbits/skills](https://github.com/trailofbits/skills) | roundtrip and invariant properties for the diff parser |
-| observability-and-instrumentation | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | RED metrics, bounded label cardinality, symptom-based alert example |
+| git-workflow-and-versioning | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | one atomic Conventional Commit per change, `CHANGELOG.md`, SemVer release v1.1.0 |
 
 ## License
 MIT — Mamad Mirza
