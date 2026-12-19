@@ -54,13 +54,13 @@ def seed_demo(store: Store) -> int:
     saved_clock = store.clock
     try:
         for i, (repo, number, provider, secs, status, finds, publish) in enumerate(_SPEC):
-            sha = hashlib.sha1(f"demo-{repo}-{number}-{i}".encode()).hexdigest()
+            sha = hashlib.sha1(f"demo-{repo}-{number}-{i}".encode(), usedforsecurity=False).hexdigest()
             t = _BASE + (i // 2) * _DAY + i * 3600
             store.clock = lambda t=t: t
             rid = store.claim_review(repo, number, sha, f"demo-delivery-{i}", retry_failed=False)
             if rid is None:
                 continue
-            store.clock = lambda t=t + secs: t + secs
+            store.clock = lambda t=t + secs: t  # finished `secs` after it was claimed
             owner, name = repo.split("/")
             pr = PullRequestRef(owner=owner, repo=name, number=number, head_sha=sha)
             findings = [Finding(severity=s, category=c, path=p, line=ln, message=m, source=provider)
