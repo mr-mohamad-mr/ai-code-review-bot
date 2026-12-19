@@ -6,16 +6,17 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
-
 from urllib.parse import quote
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
+from . import __version__
 from . import dashboard as dash
-
 from .engine import ReviewEngine
-from .metrics import CONTENT_TYPE as METRICS_CONTENT_TYPE, Metrics, bounded
+from .logs import delivery_context
+from .metrics import CONTENT_TYPE as METRICS_CONTENT_TYPE
+from .metrics import Metrics, bounded
 from .models import PullRequestRef, ReviewResult, ReviewStatus
 from .publisher import ReviewPublisher
 from .store import Store
@@ -24,6 +25,41 @@ from .webhook import SignatureError, decide, verify_signature
 log = logging.getLogger(__name__)
 
 MAX_BODY = 25 * 1024 * 1024  # GitHub caps payloads at 25 MB
+
+# Sent on every response. The dashboard is server-rendered HTML with inline CSS
+# and no scripts, so CSP can deny everything else. no-referrer matters because
+# dashboard links carry ?token=, which must not leak to github.com via Referer.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                                "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+
+class PayloadTooLarge(Exception):
+    pass
+
+
+async def read_capped(request: Request, limit: int) -> bytes:
+    """Read the body, failing as soon as it passes ``limit`` bytes.
+
+    ``await request.body()`` buffers everything first, so a client could make the
+    server hold an arbitrarily large body in memory before the size check ran.
+    """
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise PayloadTooLarge
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise PayloadTooLarge
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @dataclass
@@ -42,7 +78,7 @@ class Settings:
     bot_login: str | None = None  # e.g. "my-review-bot[bot]"; tightens comment ownership checks
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         key = os.environ.get("GITHUB_PRIVATE_KEY")
         key_path = os.environ.get("GITHUB_PRIVATE_KEY_PATH")
         if not key and key_path:
@@ -64,7 +100,14 @@ class Settings:
 
 async def run_review(engine: ReviewEngine, store: Store, review_id: int, pr: PullRequestRef,
                      publisher: ReviewPublisher | None = None,
-                     metrics: Metrics | None = None) -> None:
+                     metrics: Metrics | None = None, delivery: str | None = None) -> None:
+    with delivery_context(delivery):
+        await _run_review(engine, store, review_id, pr, publisher, metrics)
+
+
+async def _run_review(engine: ReviewEngine, store: Store, review_id: int, pr: PullRequestRef,
+                      publisher: ReviewPublisher | None, metrics: Metrics | None) -> None:
+    log.info("review %s started for %s#%s@%s", review_id, pr.full_name, pr.number, pr.head_sha[:7])
     store.set_status(review_id, ReviewStatus.RUNNING)
     check_id = await publisher.start(pr) if publisher else None
     started = time.perf_counter()
@@ -77,6 +120,8 @@ async def run_review(engine: ReviewEngine, store: Store, review_id: int, pr: Pul
         result = ReviewResult(pr=pr, status=ReviewStatus.FAILED, reason=reason)
     else:
         store.save_result(review_id, result)
+    log.info("review %s %s: %d finding(s), %d dropped", review_id, result.status.value,
+             len(result.findings), result.dropped)
     if metrics is not None:
         _record_review(metrics, result, time.perf_counter() - started)
     if publisher is None:
@@ -109,7 +154,7 @@ def _record_review(metrics: Metrics, result: ReviewResult, seconds: float) -> No
 def create_app(settings: Settings, engine: ReviewEngine, store: Store,
                publisher: ReviewPublisher | None = None,
                metrics: Metrics | None = None) -> FastAPI:
-    app = FastAPI(title="AI Code Review Bot", version="0.3.0")
+    app = FastAPI(title="AI Code Review Bot", version=__version__)
     app.state.settings, app.state.engine, app.state.store = settings, engine, store
     metrics = metrics or Metrics()
     app.state.metrics = metrics
@@ -117,23 +162,37 @@ def create_app(settings: Settings, engine: ReviewEngine, store: Store,
         publisher = None
     app.state.publisher = publisher
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        for k, v in SECURITY_HEADERS.items():
+            response.headers.setdefault(k, v)
+        return response
+
     @app.get("/healthz")
     async def healthz():
         return {"ok": True}
 
     @app.post("/webhook", status_code=202)
     async def webhook(request: Request, background: BackgroundTasks):
-        body = await request.body()
-        if len(body) > MAX_BODY:
+        delivery = request.headers.get("x-github-delivery", "")
+        with delivery_context(delivery or None):
+            return await _webhook(request, background, delivery)
+
+    async def _webhook(request: Request, background: BackgroundTasks, delivery: str):
+        try:
+            body = await read_capped(request, MAX_BODY)
+        except PayloadTooLarge:
             metrics.webhook("too_large")
-            raise HTTPException(413, "payload too large")
+            log.warning("webhook %s rejected: payload over %d bytes", delivery or "-", MAX_BODY)
+            raise HTTPException(413, "payload too large") from None
         try:
             verify_signature(settings.webhook_secret, body, request.headers.get("x-hub-signature-256"))
         except SignatureError as e:
             metrics.webhook("unauthorized")
-            raise HTTPException(401, str(e))
+            log.warning("webhook %s rejected: %s", delivery or "-", e)
+            raise HTTPException(401, str(e)) from None
         event = request.headers.get("x-github-event", "")
-        delivery = request.headers.get("x-github-delivery", "")
         if not event or not delivery:
             metrics.webhook("bad_request")
             raise HTTPException(400, "missing X-GitHub-Event or X-GitHub-Delivery")
@@ -141,17 +200,19 @@ def create_app(settings: Settings, engine: ReviewEngine, store: Store,
             payload = json.loads(body)
         except ValueError:
             metrics.webhook("bad_request")
-            raise HTTPException(400, "body is not JSON")
+            raise HTTPException(400, "body is not JSON") from None
         if not isinstance(payload, dict):
             metrics.webhook("bad_request")
             raise HTTPException(400, "body must be a JSON object")
         if not store.record_delivery(delivery, event):
             metrics.webhook("duplicate")
+            log.info("webhook %s duplicate delivery ignored", delivery)
             return {"status": "duplicate", "delivery": delivery}
 
         d = decide(event, payload)
         if not d.review or d.pr is None:
             metrics.webhook("ignored")
+            log.info("webhook %s ignored: %s", delivery, d.reason)
             return {"status": "ignored", "reason": d.reason}
         if settings.allowed_repos and d.pr.full_name not in settings.allowed_repos:
             metrics.webhook("ignored")
@@ -161,20 +222,9 @@ def create_app(settings: Settings, engine: ReviewEngine, store: Store,
             metrics.webhook("ignored")
             return {"status": "ignored", "reason": "commit already reviewed"}
         metrics.webhook("queued")
-        background.add_task(run_review, engine, store, rid, d.pr, publisher, metrics)
+        log.info("webhook %s queued review %s for %s#%s", delivery, rid, d.pr.full_name, d.pr.number)
+        background.add_task(run_review, engine, store, rid, d.pr, publisher, metrics, delivery)
         return {"status": "queued", "review_id": rid}
-
-    @app.get("/reviews")
-    async def list_reviews(repo: str | None = None, number: int | None = None,
-                           status: str | None = None, limit: int = Query(50, ge=1, le=500)):
-        return {"reviews": store.list(repo, number, status, limit), "stats": store.stats()}
-
-    @app.get("/reviews/{review_id}")
-    async def get_review(review_id: int):
-        r = store.get(review_id)
-        if r is None:
-            raise HTTPException(404, "review not found")
-        return r
 
     def _auth(request: Request) -> str:
         """Check DASHBOARD_TOKEN (query ?token= or Bearer header); return query suffix for links."""
@@ -184,6 +234,22 @@ def create_app(settings: Settings, engine: ReviewEngine, store: Store,
         if not dash.check_token(settings.dashboard_token, supplied):
             raise HTTPException(401, "dashboard token required")
         return f"?token={quote(tok)}" if tok and settings.dashboard_token else ""
+
+    @app.get("/reviews")
+    async def list_reviews(request: Request, repo: str | None = None, number: int | None = None,
+                           status: str | None = None, limit: int = Query(50, ge=1, le=500)):
+        _auth(request)  # review records include findings on private code
+        # Rows are already JSON-native (decoded from SQLite JSON columns), so skip
+        # FastAPI's per-field jsonable_encoder walk: measured 290 ms -> see PERF.md.
+        return JSONResponse({"reviews": store.list(repo, number, status, limit), "stats": store.stats()})
+
+    @app.get("/reviews/{review_id}")
+    async def get_review(review_id: int, request: Request):
+        _auth(request)
+        r = store.get(review_id)
+        if r is None:
+            raise HTTPException(404, "review not found")
+        return r
 
     def _all():
         return store.list(limit=500)

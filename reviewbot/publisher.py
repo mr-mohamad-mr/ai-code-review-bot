@@ -58,10 +58,20 @@ def fence_for(text: str) -> str:
     return "`" * max(3, longest + 1)
 
 
+_MARKER_RE = re.compile(r"<!--\s*reviewbot:", re.I)
+
+
+def _defang(text: str) -> str:
+    """Model output must not carry our hidden markers: a forged ``fp=`` marker
+    would make the publisher match, keep or resolve the wrong thread."""
+    return _MARKER_RE.sub("<!-- (removed) ", text)
+
+
 def render_comment(f: Finding, *, suggestions: bool = True) -> str:
-    parts = [f"{ICON[f.severity]} **{f.severity.value.title()}** · {f.category}", "", f.message.strip()]
+    parts = [f"{ICON[f.severity]} **{f.severity.value.title()}** · {_defang(f.category)}", "",
+             _defang(f.message.strip())]
     if suggestions and f.suggestion is not None:
-        code = f.suggestion.rstrip("\n")
+        code = _defang(f.suggestion.rstrip("\n"))
         fence = fence_for(code)
         parts += ["", f"{fence}suggestion", code, fence]
     if f.fingerprint:
@@ -116,9 +126,10 @@ def annotation(f: Finding) -> dict[str, Any]:
             "title": f"{f.severity.value}: {f.category}"[:255], "message": f.message[:64_000]}
 
 
-def render_summary(result: ReviewResult, report: "PublishReport") -> str:
+def render_summary(result: ReviewResult, report: PublishReport) -> str:
     pr = result.pr
-    lines = [SUMMARY_MARK, f"### 🤖 AI code review · `{short(pr.head_sha)}`", "", result.summary or check_title(result), ""]
+    lines = [SUMMARY_MARK, f"### 🤖 AI code review · `{short(pr.head_sha)}`", "",
+             result.summary or check_title(result), ""]
     if result.findings:
         c = severity_counts(result.findings)
         lines += ["| Severity | Count |", "|---|---|"]

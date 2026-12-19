@@ -45,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="reviewbot")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve")
-    s.add_argument("--host", default="0.0.0.0")
+    s.add_argument("--host", default="127.0.0.1",
+                   help="bind address; the Docker image passes 0.0.0.0 explicitly")
     s.add_argument("--port", type=int, default=8000)
     d = sub.add_parser("seed-demo", help="fill a SQLite db with labelled, synthetic demo reviews")
     d.add_argument("--db", default="demo.db")
@@ -57,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "serve":  # pragma: no cover
         import uvicorn
+
         from .app import build_default_app
         uvicorn.run(build_default_app(), host=a.host, port=a.port)
         return 0

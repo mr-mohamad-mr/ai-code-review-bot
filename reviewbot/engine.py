@@ -32,8 +32,17 @@ class ReviewEngine:
         self.batch_line_budget = batch_line_budget
 
     async def load_repo_config(self, pr: PullRequestRef) -> RepoConfig:
+        """Read ``.ai-review.yml`` from the PR's *base* commit.
+
+        Reading it from the head would let the PR under review rewrite the rules
+        it is judged by (``enabled: false``, ``min_severity: critical``, custom
+        ``instructions`` telling the model to report nothing). A config change
+        therefore takes effect once it is merged, like CODEOWNERS. The head is
+        used only when the event carries no base SHA.
+        """
+        ref = pr.base_sha or pr.head_sha
         for path in CONFIG_PATHS:
-            text = await self.source.get_file(pr.owner, pr.repo, path, pr.head_sha, pr.installation_id)
+            text = await self.source.get_file(pr.owner, pr.repo, path, ref, pr.installation_id)
             if text is not None:
                 return load_config(text)
         return RepoConfig()
