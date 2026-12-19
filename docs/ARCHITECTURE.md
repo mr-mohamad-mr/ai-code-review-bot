@@ -32,6 +32,42 @@ GitHub ──webhook──▶ /webhook (FastAPI)
                                     7. complete check run: conclusion from fail_on, annotations in batches of 50
 ```
 
+## Webhook to review, in order
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant GH as GitHub
+    participant W as POST /webhook
+    participant S as Store (SQLite)
+    participant E as ReviewEngine
+    participant P as Provider (heuristic / LLM)
+    participant Pub as ReviewPublisher
+
+    GH->>W: pull_request event + X-Hub-Signature-256
+    W->>W: size cap while streaming, then HMAC check
+    alt bad signature or over 25 MB
+        W-->>GH: 401 / 413
+    end
+    W->>S: record_delivery(X-GitHub-Delivery)
+    alt delivery seen before
+        W-->>GH: 202 duplicate
+    end
+    W->>S: claim_review(repo, PR, head SHA)
+    W-->>GH: 202 queued
+    Note over W,Pub: background task, logs carry delivery_id
+    E->>GH: .ai-review.yml at the BASE commit (ADR-0003)
+    E->>GH: PR files and patches
+    E->>P: batches, PR text inside an untrusted block (ADR-0004)
+    P-->>E: findings JSON
+    E->>E: keep findings on added lines only, dedupe, cap
+    E->>S: save_result
+    Pub->>GH: check run, inline review comments, summary
+    Pub->>S: save_publish
+```
+
+Decisions behind this flow are recorded in [`docs/adr/`](adr/README.md).
+
 ## Publishing rules
 * **Fingerprints, not line numbers.** Each finding gets a 16-hex id from file + category + message (line references stripped) + the *content* of the flagged line, with an occurrence index for identical lines. It is hidden in the comment (`<!-- reviewbot:fp=… -->`), so a rebase or an edit above the line does not re-post the comment.
 * **Ownership.** Only comments by a Bot account (or exactly `GITHUB_BOT_LOGIN`) count as ours; a human pasting a marker cannot suppress or get edited. Replies in a thread are ignored.
