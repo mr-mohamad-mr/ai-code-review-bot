@@ -5,7 +5,8 @@ import json
 import sqlite3
 import threading
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from .models import ReviewResult, ReviewStatus
 

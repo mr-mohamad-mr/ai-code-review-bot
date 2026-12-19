@@ -1,4 +1,3 @@
-import pytest
 
 from reviewbot.config import RepoConfig
 from reviewbot.diff import parse_patch
@@ -76,7 +75,7 @@ async def test_max_comments_cap():
 
 
 def big(n):
-    return "@@ -0,0 +1,%d @@\n" % n + "\n".join(f"+x{i} = {i}" for i in range(n))
+    return f"@@ -0,0 +1,{n} @@\n" + "\n".join(f"+x{i} = {i}" for i in range(n))
 
 
 def test_select_files_limits():
@@ -96,7 +95,8 @@ def test_batches_respect_budget():
 
 def test_validate_drops_hallucinated_lines_and_dupes():
     fd = parse_patch("@@ -1,2 +1,3 @@\n a\n+b\n c", "m.py")
-    mk = lambda **kw: Finding(**{"path": "m.py", "line": 2, "message": "bad", "severity": "major", **kw})
+    def mk(**kw):
+        return Finding(**{"path": "m.py", "line": 2, "message": "bad", "severity": "major", **kw})
     found = [mk(), mk(message="  BAD "),            # duplicate after normalising
              mk(line=1),                            # context line, not added
              mk(line=99),                           # not in diff

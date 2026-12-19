@@ -1,7 +1,7 @@
 """Provider registry. Add a provider by registering a factory."""
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 from .base import ProviderError, ReviewProvider, ReviewRequest, build_messages, parse_findings
 from .heuristic import HeuristicProvider
@@ -36,5 +36,14 @@ def default_registry() -> ProviderRegistry:
     return reg
 
 
-__all__ = ["ProviderError", "ReviewProvider", "ReviewRequest", "build_messages", "parse_findings",
-           "HeuristicProvider", "OpenAICompatProvider", "ProviderRegistry", "default_registry"]
+__all__ = [
+    "HeuristicProvider",
+    "OpenAICompatProvider",
+    "ProviderError",
+    "ProviderRegistry",
+    "ReviewProvider",
+    "ReviewRequest",
+    "build_messages",
+    "default_registry",
+    "parse_findings",
+]

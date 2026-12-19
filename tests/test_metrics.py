@@ -50,7 +50,7 @@ def test_metrics_endpoint_format_and_types(client):
 
 
 def test_webhook_flow_is_counted(client, pr_payload):
-    c, m = client
+    c, _m = client
     assert post(c, pr_payload, delivery="a").json()["status"] == "queued"
     assert post(c, pr_payload, delivery="a").json()["status"] == "duplicate"
     assert post(c, pr_payload, delivery="b").json()["status"] == "ignored"  # same commit

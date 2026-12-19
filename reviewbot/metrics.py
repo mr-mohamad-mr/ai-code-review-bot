@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import re
 import threading
-from typing import Iterable
+from collections.abc import Iterable
 
 # review durations: heuristic runs take milliseconds, LLM calls take seconds
 DEFAULT_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0)
@@ -61,7 +61,7 @@ class _Metric:
         return tuple(str(values[k]) for k in self.labels)
 
     def _labelstr(self, key: tuple[str, ...], extra: tuple[tuple[str, str], ...] = ()) -> str:
-        pairs = list(zip(self.labels, key)) + list(extra)
+        pairs = list(zip(self.labels, key, strict=True)) + list(extra)
         if not pairs:
             return ""
         return "{" + ",".join(f'{k}="{_escape(v)}"' for k, v in pairs) + "}"
@@ -100,7 +100,7 @@ class Histogram(_Metric):
         super().__init__(name, help_, labels)
         if list(buckets) != sorted(buckets) or len(set(buckets)) != len(buckets):
             raise ValueError("buckets must be strictly increasing")
-        self.buckets = tuple(buckets) + (math.inf,)
+        self.buckets = (*buckets, math.inf)
         self._counts: dict[tuple[str, ...], list[int]] = {}
         self._sums: dict[tuple[str, ...], float] = {}
 
@@ -126,7 +126,7 @@ class Histogram(_Metric):
             sums = dict(self._sums)
         for key, counts in items:
             running = 0
-            for upper, c in zip(self.buckets, counts):
+            for upper, c in zip(self.buckets, counts, strict=True):
                 running += c
                 out.append(f"{self.name}_bucket{self._labelstr(key, (('le', _fmt(upper)),))} {running}")
             out.append(f"{self.name}_sum{self._labelstr(key)} {_fmt(sums[key])}")

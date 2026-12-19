@@ -1,12 +1,12 @@
 """Core domain models shared across the bot."""
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import BaseModel, Field, field_validator
 
 
-class Severity(str, Enum):
+class Severity(StrEnum):
     INFO = "info"
     MINOR = "minor"
     MAJOR = "major"
@@ -17,7 +17,7 @@ class Severity(str, Enum):
         return _RANK[self]
 
     @classmethod
-    def parse(cls, value: str) -> "Severity":
+    def parse(cls, value: str) -> Severity:
         v = (value or "").strip().lower()
         aliases = {"low": "minor", "medium": "major", "high": "critical", "warning": "minor",
                    "error": "major", "blocker": "critical", "nit": "info", "note": "info"}
@@ -69,7 +69,7 @@ class PullRequestRef(BaseModel):
         return f"{self.owner}/{self.repo}"
 
 
-class ReviewStatus(str, Enum):
+class ReviewStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     DONE = "done"

@@ -7,9 +7,18 @@ from reviewbot.engine import ReviewEngine, assign_fingerprints
 from reviewbot.github import GitHubClient, GitHubError
 from reviewbot.llm import ProviderError, default_registry
 from reviewbot.models import Finding, PullRequestRef, ReviewResult, ReviewStatus, Severity
-from reviewbot.publisher import (CONFIG_FIXED_MARK, CONFIG_MARK, RESOLVED_MARK, SUMMARY_MARK,
-                                 ReviewPublisher, annotation, conclusion_for, fence_for,
-                                 parse_fingerprint, render_comment)
+from reviewbot.publisher import (
+    CONFIG_FIXED_MARK,
+    CONFIG_MARK,
+    RESOLVED_MARK,
+    SUMMARY_MARK,
+    ReviewPublisher,
+    annotation,
+    conclusion_for,
+    fence_for,
+    parse_fingerprint,
+    render_comment,
+)
 from tests.conftest import load_json
 from tests.fake_github import BOT, HUMAN, FakeGitHub
 
@@ -131,7 +140,7 @@ async def test_engine_assigns_fingerprints_and_heuristic_suggestion(fake_source)
 # ---- first review ---------------------------------------------------------------
 
 async def test_first_push_posts_review_summary_and_check(h):
-    result, rep = await h.run()
+    _result, rep = await h.run()
     assert rep.posted == 4 and rep.duplicates == 0 and len(rep.review_ids) == 1
     review = h.fake.reviews[0]
     assert review["event"] == "COMMENT" and review["commit_id"] == "abc1234567"
@@ -284,7 +293,7 @@ async def test_unresolvable_line_falls_back_to_summary(h):
 
 
 def many_files(n):
-    patch = "@@ -0,0 +1,%d @@\n" % n + "\n".join("+try:\n+    x()\n+except:" for _ in range(n // 3))
+    patch = f"@@ -0,0 +1,{n} @@\n" + "\n".join("+try:\n+    x()\n+except:" for _ in range(n // 3))
     return [{"filename": "big.py", "status": "added", "patch": patch}]
 
 
@@ -358,7 +367,7 @@ async def test_disabled_repo_check_skipped_without_comments():
     hx = Harness(configs={".ai-review.yml": "enabled: false"})
     _, rep = await hx.run()
     assert rep.conclusion == "skipped" and hx.fake.issue_comments == [] and hx.fake.reviews == []
-    assert list(hx.fake.check_runs.values())[0]["output"]["title"] == "Skipped: disabled in config"
+    assert next(iter(hx.fake.check_runs.values()))["output"]["title"] == "Skipped: disabled in config"
     await hx.gh.aclose()
 
 
@@ -374,7 +383,7 @@ async def test_provider_outage_is_neutral_not_failure():
     reg.register("down", Down)
     hx = Harness(configs={".ai-review.yml": "provider: down"}, registry=reg)
     _, rep = await hx.run()
-    run = list(hx.fake.check_runs.values())[0]
+    run = next(iter(hx.fake.check_runs.values()))
     assert rep.conclusion == "neutral" and run["output"]["title"] == "Review could not complete"
     assert hx.fake.reviews == []
     await hx.gh.aclose()

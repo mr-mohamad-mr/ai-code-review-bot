@@ -4,8 +4,15 @@ import httpx
 import pytest
 
 from reviewbot.diff import parse_patch
-from reviewbot.llm import (HeuristicProvider, OpenAICompatProvider, ProviderError, ProviderRegistry,
-                           ReviewRequest, build_messages, default_registry, parse_findings)
+from reviewbot.llm import (
+    HeuristicProvider,
+    OpenAICompatProvider,
+    ProviderError,
+    ReviewRequest,
+    build_messages,
+    default_registry,
+    parse_findings,
+)
 from reviewbot.models import PullRequestRef, Severity
 
 PR = PullRequestRef(owner="o", repo="r", number=1, head_sha="s", title="T", body="B")
@@ -16,7 +23,7 @@ def req(patch, path="m.py", **kw):
 
 
 def added(lines):
-    return "@@ -0,0 +1,%d @@\n" % len(lines) + "\n".join("+" + l for l in lines)
+    return f"@@ -0,0 +1,{len(lines)} @@\n" + "\n".join("+" + ln for ln in lines)
 
 
 async def rule_ids(lines, path="m.py", **kw):

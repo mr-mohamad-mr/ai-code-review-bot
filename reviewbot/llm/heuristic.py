@@ -6,8 +6,8 @@ testable) without any LLM. Rules only look at added lines.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from ..models import Finding, Severity
 from .base import ReviewRequest

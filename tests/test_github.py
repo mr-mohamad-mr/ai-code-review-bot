@@ -1,5 +1,5 @@
 import base64
-import json
+from datetime import UTC
 
 import httpx
 import jwt
@@ -27,8 +27,8 @@ class Clock:
 
 
 def iso(ts):
-    from datetime import datetime, timezone
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    from datetime import datetime
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def test_needs_credentials():

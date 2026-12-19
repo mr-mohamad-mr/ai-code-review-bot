@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import hmac
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
@@ -13,7 +13,7 @@ _COLORS = {"critical": "#c62828", "major": "#ef6c00", "minor": "#f9a825", "info"
 
 
 def _day(ts: float) -> str:
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
 
 
 def compute_stats(reviews: list[dict[str, Any]]) -> dict[str, Any]:
@@ -148,10 +148,12 @@ def render_dashboard(stats: dict[str, Any], recent: list[dict[str, Any]], token_
 def render_review(r: dict[str, Any], token_q: str = "") -> str:
     url = f"https://github.com/{r['repo']}/pull/{r['number']}"
     rows = [[_sev(f["severity"]), f"<code>{escape(f['path'])}:{f['line']}</code>", escape(f["category"]),
-             escape(f["message"])] for f in sorted(r["findings"], key=lambda f: (-Severity.parse(f["severity"]).rank, f["path"], f["line"]))]
+             escape(f["message"])]
+            for f in sorted(r["findings"], key=lambda f: (-Severity.parse(f["severity"]).rank, f["path"], f["line"]))]
     pb = r.get("publish") or {}
     body = (f"<h1>Review #{r['id']}</h1><p><a href='{escape(url, quote=True)}'>{escape(r['repo'])}#{r['number']}</a>"
-            f" · <code>{escape(r['head_sha'][:7])}</code> · {escape(r['status'])} · provider {escape(r['provider'] or '-')}</p>"
+            f" · <code>{escape(r['head_sha'][:7])}</code> · {escape(r['status'])}"
+            f" · provider {escape(r['provider'] or '-')}</p>"
             f"<p>{escape(r['summary'])}</p>" + (f"<p><b>Reason:</b> {escape(r['reason'])}</p>" if r["reason"] else "")
             + f"<p>Posted {int(pb.get('posted') or 0)}, duplicates {int(pb.get('duplicates') or 0)}, "
               f"resolved {int(pb.get('resolved') or 0)}.</p><h2>Findings</h2>"

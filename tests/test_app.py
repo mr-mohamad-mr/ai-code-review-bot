@@ -66,7 +66,7 @@ def test_non_json_400(make_client):
 
 
 def test_pr_opened_runs_review(make_client, pr_payload):
-    c, store = make_client()
+    c, _store = make_client()
     r = post(c, pr_payload)
     assert r.status_code == 202 and r.json()["status"] == "queued"
     rid = r.json()["review_id"]
@@ -85,7 +85,7 @@ def test_redelivery_is_duplicate(make_client, pr_payload):
 
 
 def test_same_commit_new_delivery_not_rereviewed(make_client, pr_payload):
-    c, store = make_client()
+    c, _store = make_client()
     post(c, pr_payload, delivery="a")
     pr_payload["action"] = "synchronize"
     r = post(c, pr_payload, delivery="b").json()
@@ -103,12 +103,12 @@ def test_ignored_events(make_client, pr_payload):
 
 
 def test_allowed_repos(make_client, pr_payload):
-    c, store = make_client(allowed_repos=["someone/else"])
+    c, _store = make_client(allowed_repos=["someone/else"])
     assert post(c, pr_payload).json() == {"status": "ignored", "reason": "repository not allowed"}
 
 
 def test_engine_crash_recorded_as_failed(make_client, pr_payload):
-    c, store = make_client(source=Boom())
+    c, _store = make_client(source=Boom())
     rid = post(c, pr_payload).json()["review_id"]
     row = c.get(f"/reviews/{rid}").json()
     assert row["status"] == "failed" and "github down" in row["reason"]
@@ -137,7 +137,7 @@ def published_client(publish=True, **fake_kw):
 
 
 def test_webhook_review_is_published(pr_payload):
-    c, store, fake = published_client()
+    c, _store, fake = published_client()
     rid = post(c, pr_payload).json()["review_id"]
     row = c.get(f"/reviews/{rid}").json()
     assert row["status"] == "done" and row["publish"]["posted"] == 4
@@ -146,14 +146,14 @@ def test_webhook_review_is_published(pr_payload):
 
 
 def test_dry_run_posts_nothing(pr_payload):
-    c, store, fake = published_client(publish=False)
+    c, _store, fake = published_client(publish=False)
     rid = post(c, pr_payload).json()["review_id"]
     assert c.get(f"/reviews/{rid}").json()["publish"] == {}
     assert fake.requests and all(m == "GET" for m, _ in fake.requests)
 
 
 def test_publish_error_is_recorded_not_raised(pr_payload):
-    c, store, fake = published_client()
+    c, _store, fake = published_client()
     fake.review_status = 500
     rid = post(c, pr_payload).json()["review_id"]
     row = c.get(f"/reviews/{rid}").json()

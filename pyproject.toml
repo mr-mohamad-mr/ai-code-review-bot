@@ -28,3 +28,15 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["reviewbot*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+# Pragmatic subset of trailofbits/modern-python's select=ALL: correctness,
+# bugbear, security (bandit), modern syntax, import order and ruff's own rules.
+select = ["E", "F", "W", "B", "UP", "I", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108"]  # asserts and fake secrets are the point of tests
