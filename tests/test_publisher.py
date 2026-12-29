@@ -406,3 +406,17 @@ async def test_list_review_comments_paginates():
     assert len(await gh.list_review_comments("o", "r", 7)) == 130
     assert fake.count("GET", r"/pulls/7/comments") == 2
     await gh.aclose()
+
+
+def test_render_summary_lists_skipped_files_and_reason():
+    from reviewbot.publisher import PublishReport, render_summary
+
+    res = ReviewResult(pr=PullRequestRef(owner="o", repo="r", number=1, head_sha="abcdef1234"),
+                       status=ReviewStatus.DONE, files_reviewed=["a.py"],
+                       files_skipped={"z.bin": "binary", "b.lock": "generated"},
+                       reason="provider degraded")
+    out = render_summary(res, PublishReport())
+    assert "<summary>Skipped files</summary>" in out
+    assert out.index("`b.lock`") < out.index("`z.bin`")          # sorted, deterministic
+    assert "> ⚠️ provider degraded" in out
+    assert "Provider: `n/a` · 1 file(s) reviewed" in out

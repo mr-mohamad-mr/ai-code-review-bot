@@ -104,3 +104,27 @@ def test_migrates_stage1_database(tmp_path):
     s.save_publish(1, {"posted": 1})
     assert s.get(1)["publish"] == {"posted": 1}
     s.close()
+
+
+def test_claim_review_rolls_back_and_releases_lock_on_error():
+    import sqlite3
+
+    import pytest
+
+    s = Store()
+    real = s._db
+
+    class Flaky:
+        """Proxy that fails the INSERT but passes everything else through."""
+
+        def execute(self, sql, *a):
+            if sql.startswith("INSERT INTO reviews"):
+                raise sqlite3.OperationalError("disk I/O error")
+            return real.execute(sql, *a)
+
+    s._db = Flaky()
+    with pytest.raises(sqlite3.OperationalError):
+        s.claim_review("o/r", 1, "s1", "d1")
+    s._db = real
+    assert not real.in_transaction              # ROLLBACK ran, no dangling BEGIN IMMEDIATE
+    assert s.claim_review("o/r", 1, "s1", "d2") is not None   # store still usable
