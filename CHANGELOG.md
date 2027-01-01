@@ -2,6 +2,11 @@
 
 All notable changes to this project. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [SemVer](https://semver.org/).
 
+## [Unreleased]
+### Fixed
+- Diff parser: paths that git quotes (non-ASCII such as `caf\303\251.py`, tabs, quotes) are decoded instead of kept as escaped literals, so review comments anchor to the real file.
+- Diff parser: pure renames with quoted paths, and mode-only changes on paths containing spaces or ` b/`, resolve to the right path instead of an empty or truncated one.
+
 ## [1.1.0] - 2026-12-19
 ### Security
 - `/reviews` and `/reviews/{id}` require the dashboard token when one is set.

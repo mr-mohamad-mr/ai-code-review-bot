@@ -93,3 +93,50 @@ def test_render_has_new_line_numbers(files):
 def test_render_truncates(files):
     out = files["app/db.py"].render(max_lines=2)
     assert out.endswith("... (truncated)")
+
+
+QUOTED = '''diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"
+index 1..2 100644
+--- "a/caf\\303\\251.py"
++++ "b/caf\\303\\251.py"
+@@ -1 +1 @@
+-x
++y
+diff --git "a/o\\303\\251.py" "b/n\\303\\251.py"
+similarity index 100%
+rename from "o\\303\\251.py"
+rename to "n\\303\\251.py"
+diff --git "a/s p/m.sh" "b/s p/m.sh"
+old mode 100644
+new mode 100755
+diff --git a/dir with b/x.py b/dir with b/x.py
+old mode 100644
+new mode 100755
+diff --git "a/tab\\there.txt" "b/tab\\there.txt"
+new file mode 100644
+--- /dev/null
++++ "b/tab\\there.txt"
+@@ -0,0 +1 @@
++hi
+'''
+
+
+def test_quoted_non_ascii_paths_are_decoded():
+    files = parse_unified_diff(QUOTED)
+    assert files[0].path == "café.py"
+    assert files[0].additions == 1
+
+
+def test_quoted_rename_paths_are_decoded():
+    renamed = parse_unified_diff(QUOTED)[1]
+    assert (renamed.status, renamed.old_path, renamed.path) == ("renamed", "oé.py", "né.py")
+
+
+def test_mode_only_change_keeps_path_from_header_with_spaces():
+    files = parse_unified_diff(QUOTED)
+    assert files[2].path == "s p/m.sh"
+    assert files[3].path == "dir with b/x.py"
+
+
+def test_control_character_escapes_in_quoted_path():
+    assert parse_unified_diff(QUOTED)[4].path == "tab\there.txt"

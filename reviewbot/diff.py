@@ -180,24 +180,83 @@ def parse_unified_diff(text: str) -> list[FileDiff]:
     return files
 
 
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
+_C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+
+
+def _unquote_git_path(p: str) -> str:
+    """Decode a path git wrapped in double quotes (C-style escapes, octal UTF-8 bytes).
+
+    ``git diff`` (and GitHub's ``.diff`` media type) quote any path containing
+    non-ASCII bytes, quotes, backslashes or control characters, e.g.
+    ``"a/caf\\303\\251.py"``. Left undecoded, comments would be anchored to a
+    path that does not exist in the PR.
+    """
+    if not (len(p) >= 2 and p.startswith('"') and p.endswith('"')):
+        return p
+    body, out, i = p[1:-1], bytearray(), 0
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\" or i + 1 >= len(body):
+            out += ch.encode("utf-8")
+            i += 1
+            continue
+        nxt = body[i + 1]
+        if nxt in "01234567":
+            j = i + 1
+            while j < len(body) and j < i + 4 and body[j] in "01234567":
+                j += 1
+            out.append(int(body[i + 1:j], 8) & 0xFF)
+            i = j
+        elif nxt in _C_ESCAPES:
+            out.append(_C_ESCAPES[nxt])
+            i += 2
+        else:
+            out += body[i:i + 2].encode("utf-8")
+            i += 2
+    return out.decode("utf-8", errors="replace")
+
+
 def _strip_prefix(p: str) -> str | None:
     p = p.strip()
     if p == "/dev/null":
         return None
-    if p.startswith('"') and p.endswith('"'):
-        p = p[1:-1]
+    p = _unquote_git_path(p)
     if p[:2] in ("a/", "b/"):
         p = p[2:]
     return p
 
 
+def _split_header(header: str) -> tuple[str | None, str | None]:
+    """Split the ``a/<old> b/<new>`` part of a ``diff --git`` line into two paths.
+
+    Handles quoted paths and paths containing spaces or `` b/``. Rename and
+    ``---``/``+++`` lines, when present, still override this best-effort result.
+    """
+    m = re.match(rf"^({_QUOTED})\s+({_QUOTED})$", header)
+    if m:
+        return _strip_prefix(m.group(1)), _strip_prefix(m.group(2))
+    m = re.match(rf"^({_QUOTED})\s+(.*)$", header) or None
+    if m:
+        return _strip_prefix(m.group(1)), _strip_prefix(m.group(2))
+    m = re.match(rf"^(.*?)\s+({_QUOTED})$", header)
+    if m:
+        return _strip_prefix(m.group(1)), _strip_prefix(m.group(2))
+    # Unquoted and unrenamed: "a/P b/P" has the same P on both sides, even when P has spaces.
+    n = (len(header) - 5) // 2
+    if n > 0 and len(header) == 2 * n + 5 and header.startswith("a/") and header[2 + n:5 + n] == " b/" \
+            and header[2:2 + n] == header[5 + n:]:
+        return header[2:2 + n], header[5 + n:]
+    if " b/" in header:
+        a, b = header.split(" b/", 1)
+        return _strip_prefix(a), b
+    return None, None
+
+
 def _parse_file_block(block: list[str]) -> FileDiff:
     header = block[0][len("diff --git "):]
     # best-effort split "a/x b/x" (paths without spaces); refined by ---/+++ or rename lines
-    a_path = b_path = None
-    if " b/" in header:
-        a, b = header.split(" b/", 1)
-        a_path, b_path = _strip_prefix(a), b
+    a_path, b_path = _split_header(header)
     status = "modified"
     binary = False
     rename_from = rename_to = None
@@ -213,10 +272,10 @@ def _parse_file_block(block: list[str]) -> FileDiff:
         elif ln.startswith("deleted file mode"):
             status = "removed"
         elif ln.startswith("rename from "):
-            rename_from = ln[len("rename from "):]
+            rename_from = _unquote_git_path(ln[len("rename from "):])
             status = "renamed"
         elif ln.startswith("rename to "):
-            rename_to = ln[len("rename to "):]
+            rename_to = _unquote_git_path(ln[len("rename to "):])
         elif ln.startswith("Binary files ") or ln.startswith("GIT binary patch"):
             binary = True
         elif ln.startswith("--- "):
